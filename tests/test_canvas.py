@@ -90,6 +90,24 @@ class CanvasGeometryTests(unittest.TestCase):
 
         self.assertEqual(scene.link_items[link.id].source_label.toPlainText(), "GigabitEthernet10")
 
+    def test_targeted_node_refresh_keeps_scene_items_alive(self) -> None:
+        source = Node(id="source", name="PC", x=0, y=0, metadata={"device_class": "terminal"})
+        target = Node(id="target", name="Switch", x=700, y=0, metadata={"device_class": "network"})
+        link = Link(id="link", source=source.id, target=target.id, source_port="eth0")
+        scene = TopologyScene()
+        scene.set_topology(Topology(nodes=[source, target], links=[link]))
+        source_item = scene.node_items[source.id]
+        link_item = scene.link_items[link.id]
+        original_width = source_item.width
+
+        source.name = "A-very-long-workstation-name-from-the-passive-cache"
+        source.ip = "192.0.2.25"
+        scene.refresh_nodes({source.id})
+
+        self.assertIs(scene.node_items[source.id], source_item)
+        self.assertIs(scene.link_items[link.id], link_item)
+        self.assertGreater(source_item.width, original_width)
+
 
 def _items_intersect(first, second) -> bool:
     first_path = QPainterPath()

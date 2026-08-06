@@ -78,6 +78,7 @@ class ArpTests(unittest.TestCase):
 
     def test_passive_cache_is_read_before_and_can_skip_active_scan(self) -> None:
         mac = "02:44:55:66:77:99"
+        progress: list[tuple[str, int, int]] = []
         with (
             patch(
                 "lantopo.arp_discovery.read_arp_cache",
@@ -93,6 +94,9 @@ class ArpTests(unittest.TestCase):
                 ["192.0.2.0/24"],
                 target_macs={mac},
                 local_networks=["192.0.2.0/24"],
+                progress_callback=lambda phase, completed, total: progress.append(
+                    (phase, completed, total)
+                ),
             )
 
         ping.assert_not_called()
@@ -100,6 +104,10 @@ class ArpTests(unittest.TestCase):
         self.assertEqual(names[mac], "workstation-25")
         self.assertFalse(errors)
         self.assertFalse(stats.active_scan_used)
+        self.assertEqual(
+            [phase for phase, _completed, _total in progress],
+            ["arp_cache", "scanner_cache", "finalizing"],
+        )
 
     def test_remote_vlans_are_not_pinged_for_arp(self) -> None:
         mac = "02:44:55:66:77:99"

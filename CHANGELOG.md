@@ -3,6 +3,22 @@
 Les changements notables de NetTopo sont documentés dans ce fichier.
 Notable changes to NetTopo are documented in this file.
 
+## [0.2.2] - 2026-08-06
+
+### Français
+
+- correction du gel de l'interface à la fin de l'association IP ;
+- mise à jour ciblée des nœuds et des listes sans reconstruire tout le canvas ;
+- progression distincte pour la table ARP, le cache Advanced IP Scanner et le
+  scan réseau actif.
+
+### English
+
+- fixed the UI freeze at the end of IP address matching;
+- updates only changed nodes and list entries without rebuilding the canvas;
+- separate progress phases for the ARP table, Advanced IP Scanner cache, and
+  active network scan.
+
 ## [0.2.1] - 2026-08-06
 
 ### Français

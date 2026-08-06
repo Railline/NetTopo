@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from ipaddress import IPv4Address, IPv4Network, ip_address, ip_network
 from pathlib import Path
 from tempfile import gettempdir
+from threading import Lock
 
 from lantopo.i18n import tr
 from lantopo.models import Node, Topology
@@ -42,6 +43,13 @@ class AdvancedIpScannerRecord:
     name: str = ""
 
 
+@dataclass(frozen=True)
+class IpMacApplyResult:
+    ip_updates: int = 0
+    name_updates: int = 0
+    changed_node_ids: frozenset[str] = frozenset()
+
+
 def discover_ip_mac(
     networks: list[str],
     timeout_ms: int = 250,
@@ -49,12 +57,19 @@ def discover_ip_mac(
     cancelled: Callable[[], bool] | None = None,
     target_macs: set[str] | None = None,
     local_networks: list[str] | None = None,
+    progress_callback: Callable[[str, int, int], None] | None = None,
 ) -> tuple[dict[str, str], dict[str, str], list[str], IpMacDiscoveryStats]:
     errors: list[str] = []
 
+    def report(phase: str, completed: int = 0, total: int = 0) -> None:
+        if progress_callback:
+            progress_callback(phase, completed, total)
+
     # Passive sources are always read first. The live Windows ARP table wins
     # over Advanced IP Scanner's historical cache when both contain a MAC.
+    report("arp_cache")
     local_arp, arp_errors = read_arp_cache()
+    report("scanner_cache")
     scanner_cache, scanner_names, scanner_errors = read_advanced_ip_scanner_cache()
     errors.extend(arp_errors)
     errors.extend(scanner_errors)
@@ -82,9 +97,20 @@ def discover_ip_mac(
             active_targets = expanded
 
         if active_targets:
+            total_targets = len(active_targets)
+            completed_targets = 0
+            progress_step = max(1, total_targets // 100)
+            progress_lock = Lock()
+            report("active_scan", 0, total_targets)
+
             def ping_target(ip: str) -> None:
+                nonlocal completed_targets
                 if not cancelled or not cancelled():
                     _ping(ip, timeout_ms)
+                with progress_lock:
+                    completed_targets += 1
+                    if completed_targets == total_targets or completed_targets % progress_step == 0:
+                        report("active_scan", completed_targets, total_targets)
 
             with ThreadPoolExecutor(max_workers=max(1, max_workers)) as executor:
                 list(executor.map(ping_target, active_targets))
@@ -95,6 +121,7 @@ def discover_ip_mac(
                 local_arp.update(refreshed_arp)
                 merged.update(refreshed_arp)
 
+    report("finalizing")
     stats = IpMacDiscoveryStats(
         local_arp_entries=len(local_arp),
         advanced_scanner_entries=len(scanner_cache),
@@ -313,8 +340,18 @@ def apply_ip_mac_to_topology(
     arp_table: dict[str, str],
     hostnames: dict[str, str] | None = None,
 ) -> tuple[int, int]:
+    result = apply_ip_mac_changes(topology, arp_table, hostnames)
+    return result.ip_updates, result.name_updates
+
+
+def apply_ip_mac_changes(
+    topology: Topology,
+    arp_table: dict[str, str],
+    hostnames: dict[str, str] | None = None,
+) -> IpMacApplyResult:
     ip_updates = 0
     name_updates = 0
+    changed_node_ids: set[str] = set()
     hostnames = hostnames or {}
     for node in topology.nodes:
         mac = _node_mac(topology, node)
@@ -326,16 +363,27 @@ def apply_ip_mac_to_topology(
                 node.ip = ip
                 node.metadata["arp_discovered_ip"] = ip
                 ip_updates += 1
+                changed_node_ids.add(node.id)
 
         hostname = hostnames.get(mac, "").strip()
         if not hostname:
             continue
+        name_changed = False
         if node.metadata.get("hostname") != hostname:
             node.metadata["hostname"] = hostname
-            name_updates += 1
+            name_changed = True
         if _node_name_is_placeholder(node, mac):
-            node.name = hostname
-    return ip_updates, name_updates
+            if node.name != hostname:
+                node.name = hostname
+                name_changed = True
+        if name_changed:
+            name_updates += 1
+            changed_node_ids.add(node.id)
+    return IpMacApplyResult(
+        ip_updates=ip_updates,
+        name_updates=name_updates,
+        changed_node_ids=frozenset(changed_node_ids),
+    )
 
 
 def apply_arp_to_topology(topology: Topology, arp_table: dict[str, str]) -> int:

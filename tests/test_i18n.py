@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QApplication
 
 from lantopo.exporters import export_topology_xlsx
 from lantopo.i18n import current_language, device_class_label, role_label, set_language, tr
-from lantopo.models import Node, Topology
+from lantopo.models import Link, Node, Topology
 from lantopo.ui.dialogs import NodeDialog
 from lantopo.ui.main_window import MainWindow
 
@@ -72,6 +72,27 @@ class InternationalizationTests(unittest.TestCase):
 
         self.assertIn('name="Topology"', workbook)
         self.assertIn("Model", sheet)
+
+    def test_targeted_sidebar_refresh_updates_only_changed_content(self) -> None:
+        set_language("fr", persist=False)
+        source = Node(id="source", name="Old name", metadata={"device_class": "network"})
+        target = Node(id="target", name="Target", metadata={"device_class": "network"})
+        topology = Topology(
+            nodes=[source, target],
+            links=[Link(id="link", source=source.id, target=target.id, source_port="gi1")],
+        )
+        window = MainWindow()
+        window.topology = topology
+        window.scene.set_topology(topology)
+        window.refresh_lists()
+
+        source.name = "New name"
+        source.ip = "192.0.2.25"
+        window.refresh_list_entries({source.id})
+
+        self.assertEqual(window.node_list.item(0).text(), "New name - 192.0.2.25")
+        self.assertIn("New name:gi1", window.link_list.item(0).text())
+        window.close()
 
 
 if __name__ == "__main__":

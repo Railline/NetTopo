@@ -128,6 +128,7 @@ class OuiUpdateWorker(QObject):
 
 class ArpScanWorker(QObject):
     finished = Signal(dict, dict, list, object)
+    progress = Signal(str, int, int)
 
     def __init__(
         self,
@@ -154,6 +155,7 @@ class ArpScanWorker(QObject):
                 self.max_workers,
                 cancelled=self._cancelled.is_set,
                 target_macs=self.target_macs,
+                progress_callback=self.progress.emit,
             )
         except Exception as exc:
             self.finished.emit(

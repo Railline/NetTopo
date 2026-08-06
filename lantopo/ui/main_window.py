@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
 
 from lantopo.arp_discovery import (
     IpMacDiscoveryStats,
-    apply_ip_mac_to_topology,
+    apply_ip_mac_changes,
     infer_default_networks,
     topology_macs_requiring_ip,
 )
@@ -882,7 +882,7 @@ class MainWindow(QMainWindow):
         target_macs = topology_macs_requiring_ip(self.topology)
         timeout_ms = int(float(self.snmp_settings.get("timeout", 1.5)) * 1000)
         max_workers = int(self.snmp_settings.get("max_concurrency", 16))
-        self.set_status(tr("Lecture des caches IP/MAC locaux..."))
+        self.set_status(tr("Préparation de la recherche IP..."))
         self.progress.setRange(0, 0)
         self.progress.setVisible(True)
         self.arp_thread = QThread(self)
@@ -894,12 +894,33 @@ class MainWindow(QMainWindow):
         )
         self.arp_worker.moveToThread(self.arp_thread)
         self.arp_thread.started.connect(self.arp_worker.run)
+        self.arp_worker.progress.connect(self.arp_scan_progress)
         self.arp_worker.finished.connect(self.arp_scan_finished)
         self.arp_worker.finished.connect(self.arp_thread.quit)
         self.arp_worker.finished.connect(self.arp_worker.deleteLater)
         self.arp_thread.finished.connect(self.arp_thread.deleteLater)
         self.arp_thread.finished.connect(lambda: setattr(self, "arp_thread", None))
         self.arp_thread.start()
+
+    def arp_scan_progress(self, phase: str, completed: int, total: int) -> None:
+        if phase == "active_scan" and total > 0:
+            self.progress.setRange(0, total)
+            self.progress.setValue(completed)
+            self.set_status(
+                tr(
+                    "Scan du réseau local : {completed}/{total}",
+                    completed=completed,
+                    total=total,
+                )
+            )
+            return
+        self.progress.setRange(0, 0)
+        labels = {
+            "arp_cache": "Lecture de la table ARP Windows...",
+            "scanner_cache": "Lecture du cache Advanced IP Scanner...",
+            "finalizing": "Préparation des associations IP...",
+        }
+        self.set_status(tr(labels.get(phase, "Recherche IP en cours...")))
 
     def arp_scan_finished(
         self,
@@ -909,13 +930,15 @@ class MainWindow(QMainWindow):
         stats: IpMacDiscoveryStats | None,
     ) -> None:
         self.progress.setVisible(False)
-        ip_updates, name_updates = apply_ip_mac_to_topology(
+        apply_result = apply_ip_mac_changes(
             self.topology,
             arp_table,
             hostnames,
         )
-        self.scene.refresh()
-        self.refresh_lists()
+        ip_updates = apply_result.ip_updates
+        name_updates = apply_result.name_updates
+        self.scene.refresh_nodes(apply_result.changed_node_ids)
+        self.refresh_list_entries(apply_result.changed_node_ids)
         if stats is None:
             message = tr("Association IP interrompue.")
         else:
@@ -1102,6 +1125,35 @@ class MainWindow(QMainWindow):
             label = f"{source.name}:{link.source_port or '?'} -> {target.name}:{link.target_port or '?'}{speed}"
             self.link_list.addItem(label)
             self.link_list.item(self.link_list.count() - 1).setData(Qt.UserRole, link.id)
+
+    def refresh_list_entries(self, node_ids: set[str] | frozenset[str]) -> None:
+        if not node_ids:
+            return
+        nodes_by_id = {node.id: node for node in self.topology.nodes}
+        for index in range(self.node_list.count()):
+            item = self.node_list.item(index)
+            node_id = str(item.data(Qt.UserRole) or "")
+            if node_id not in node_ids:
+                continue
+            node = nodes_by_id.get(node_id)
+            if node:
+                item.setText(f"{node.name} - {node.ip}" if node.ip else node.name)
+
+        links_by_id = {link.id: link for link in self.topology.links}
+        for index in range(self.link_list.count()):
+            item = self.link_list.item(index)
+            link = links_by_id.get(str(item.data(Qt.UserRole) or ""))
+            if not link or (link.source not in node_ids and link.target not in node_ids):
+                continue
+            source = nodes_by_id.get(link.source)
+            target = nodes_by_id.get(link.target)
+            if not source or not target:
+                continue
+            speed = f" [{link.speed}]" if link.speed else ""
+            item.setText(
+                f"{source.name}:{link.source_port or '?'} -> "
+                f"{target.name}:{link.target_port or '?'}{speed}"
+            )
 
     def fit_topology(self) -> None:
         rect = self.scene.visible_items_bounding_rect()

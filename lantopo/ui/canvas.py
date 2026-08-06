@@ -67,6 +67,11 @@ class NodeItem(QGraphicsItem):
         if self.height < min_height:
             self.node.metadata["node_height"] = min_height
 
+    def refresh_from_model(self) -> None:
+        self.prepareGeometryChange()
+        self.ensure_minimum_size()
+        self.update()
+
     def paint(self, painter: QPainter, option, widget=None) -> None:
         rect = self.boundingRect()
         selected = self.isSelected()
@@ -338,6 +343,24 @@ class TopologyScene(QGraphicsScene):
 
     def refresh(self) -> None:
         self.set_topology(self.topology)
+
+    def refresh_nodes(self, node_ids: set[str] | frozenset[str]) -> None:
+        if not node_ids:
+            return
+        visible_ids: set[str] = set()
+        for node_id in node_ids:
+            item = self.node_items.get(node_id)
+            if item:
+                item.refresh_from_model()
+                visible_ids.add(node_id)
+        if not visible_ids:
+            return
+        for item in self.link_items.values():
+            if item.link.source in visible_ids or item.link.target in visible_ids:
+                item.refresh()
+        for node_id in visible_ids:
+            self.expand_to_include(self.node_items[node_id].sceneBoundingRect())
+        self.update()
 
     def refresh_links(self) -> None:
         for item in self.link_items.values():

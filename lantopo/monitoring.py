@@ -6,6 +6,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from typing import Any, Callable
 
+from lantopo.i18n import tr
 from lantopo.models import Link, Node, Topology
 from lantopo.ports import port_key
 from lantopo.snmp_discovery import IF_HC_IN_OCTETS, IF_HC_OUT_OCTETS, SnmpConfig
@@ -50,7 +51,7 @@ def poll_link_counters(
             usmNoPrivProtocol,
         )
     except ImportError:
-        return {}, ["La dependance pysnmp n'est pas installee."], set()
+        return {}, [tr("La dépendance pysnmp n'est pas installée.")], set()
 
     results: dict[str, tuple[int, int, bool]] = {}
     errors: list[str] = []

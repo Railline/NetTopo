@@ -10,6 +10,7 @@ from PySide6.QtSvg import QSvgGenerator
 from PySide6.QtWidgets import QGraphicsScene
 
 from lantopo.branding import APP_NAME
+from lantopo.i18n import tr
 from lantopo.models import Link, Node, Topology
 from lantopo.oui import normalize_mac, vendor_for_mac
 
@@ -65,9 +66,9 @@ def _export_rect(scene: QGraphicsScene) -> QRectF:
 def export_topology_xlsx(topology: Topology, path: str | Path) -> None:
     workbook = _xlsx_workbook([
         (
-            "Topologie",
+            tr("Topologie"),
             [
-                ["Nom", "MAC", "Modele", "IP"],
+                [tr("Nom"), "MAC", tr("Modèle"), "IP"],
                 *[
                     [
                         node.name,
@@ -81,9 +82,18 @@ def export_topology_xlsx(topology: Topology, path: str | Path) -> None:
             ],
         ),
         (
-            "Equipements terminaux",
+            tr("Équipements terminaux"),
             [
-                ["IP", "MAC", "OUI", "Nom", "Nom du switch", "IP du switch", "Port de raccordement", "Capacite liaison"],
+                [
+                    "IP",
+                    "MAC",
+                    "OUI",
+                    tr("Nom"),
+                    tr("Nom du switch"),
+                    tr("IP du switch"),
+                    tr("Port de raccordement"),
+                    tr("Capacité de la liaison"),
+                ],
                 *_terminal_rows(topology),
             ],
         ),
@@ -279,4 +289,4 @@ def _column_name(index: int) -> str:
 
 def _sheet_name(value: str) -> str:
     cleaned = "".join("_" if char in r'[]:*?/\\' else char for char in value)
-    return cleaned[:31] or "Feuille"
+    return cleaned[:31] or tr("Feuille")

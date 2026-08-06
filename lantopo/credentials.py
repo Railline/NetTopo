@@ -8,6 +8,8 @@ from ctypes import wintypes
 from dataclasses import dataclass
 from typing import Any
 
+from lantopo.i18n import tr
+
 
 SECRET_FIELDS = frozenset({"community", "auth_key", "privacy_key"})
 SECRET_MARKER = "dpapi-current-user-v1"
@@ -43,7 +45,7 @@ def _input_blob(data: bytes) -> tuple[_DataBlob, ctypes.Array[Any]]:
 def _windows_libraries() -> tuple[Any, Any]:
     if os.name != "nt":
         raise CredentialProtectionError(
-            "La protection DPAPI des identifiants SNMP est disponible uniquement sous Windows."
+            tr("La protection DPAPI des identifiants SNMP est disponible uniquement sous Windows.")
         )
 
     crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
@@ -90,7 +92,7 @@ def protect_secret(value: str) -> dict[str, str]:
     ):
         error = ctypes.get_last_error()
         raise CredentialProtectionError(
-            f"Windows n'a pas pu proteger les identifiants SNMP (erreur {error})."
+            tr("Windows n'a pas pu protéger les identifiants SNMP (erreur {error}).", error=error)
         )
 
     try:
@@ -107,14 +109,14 @@ def protect_secret(value: str) -> dict[str, str]:
 
 def unprotect_secret(value: dict[str, Any]) -> str:
     if value.get(_MARKER_FIELD) != SECRET_MARKER:
-        raise CredentialProtectionError("Format d'identifiant protege inconnu.")
+        raise CredentialProtectionError(tr("Format d'identifiant protégé inconnu."))
     encoded = value.get(_DATA_FIELD)
     if not isinstance(encoded, str) or not encoded:
-        raise CredentialProtectionError("Identifiant protege incomplet.")
+        raise CredentialProtectionError(tr("Identifiant protégé incomplet."))
     try:
         encrypted = base64.b64decode(encoded, validate=True)
     except (ValueError, TypeError) as error:
-        raise CredentialProtectionError("Identifiant protege invalide.") from error
+        raise CredentialProtectionError(tr("Identifiant protégé invalide.")) from error
 
     crypt32, kernel32 = _windows_libraries()
     source, source_buffer = _input_blob(encrypted)
@@ -133,13 +135,13 @@ def unprotect_secret(value: dict[str, Any]) -> str:
     ):
         error = ctypes.get_last_error()
         raise CredentialProtectionError(
-            f"Windows n'a pas pu dechiffrer un identifiant SNMP (erreur {error})."
+            tr("Windows n'a pas pu déchiffrer un identifiant SNMP (erreur {error}).", error=error)
         )
 
     try:
         return ctypes.string_at(clear.pbData, clear.cbData).decode("utf-8")
     except UnicodeDecodeError as error:
-        raise CredentialProtectionError("Identifiant protege invalide.") from error
+        raise CredentialProtectionError(tr("Identifiant protégé invalide.")) from error
     finally:
         if clear.pbData:
             kernel32.LocalFree(ctypes.cast(clear.pbData, ctypes.c_void_p))

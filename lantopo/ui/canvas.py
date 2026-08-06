@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from lantopo.assets import resolve_icon_path
+from lantopo.i18n import role_label, tr
 from lantopo.link_style import speed_color
 from lantopo.models import Link, Node, Topology
 from lantopo.oui import normalize_mac, vendor_for_mac
@@ -119,7 +120,11 @@ class NodeItem(QGraphicsItem):
             painter.drawText(QRectF(-text_width / 2, text_top, text_width, 20), Qt.AlignCenter, self.node.name)
             painter.setPen(QColor("#9fb0bf"))
             painter.setFont(QFont("Segoe UI", 8))
-            painter.drawText(QRectF(-text_width / 2, text_top + 22, text_width, 16), Qt.AlignCenter, self.node.model or self.node.role)
+            painter.drawText(
+                QRectF(-text_width / 2, text_top + 22, text_width, 16),
+                Qt.AlignCenter,
+                self.node.model or role_label(self.node.role),
+            )
             painter.drawText(QRectF(-text_width / 2, text_top + 40, text_width, 16), Qt.AlignCenter, mac or ip)
             if mac and ip:
                 painter.drawText(QRectF(-text_width / 2, text_top + 58, text_width, 16), Qt.AlignCenter, ip)
@@ -134,7 +139,7 @@ class NodeItem(QGraphicsItem):
             painter.drawText(QRectF(-text_width / 2, text_top, text_width, 20), Qt.AlignCenter, self.node.name)
             painter.setPen(QColor("#9fb0bf"))
             painter.setFont(QFont("Segoe UI", 8))
-            subtitle = self.node.model or self.node.ip or self.node.role
+            subtitle = self.node.model or self.node.ip or role_label(self.node.role)
             painter.drawText(QRectF(-text_width / 2, text_top + 24, text_width, 18), Qt.AlignCenter, subtitle)
 
     def _draw_default_icon(self, painter: QPainter, rect: QRectF) -> None:
@@ -527,13 +532,13 @@ def _node_display_lines(node: Node) -> list[str]:
             mac,
         ]
     if node_device_class(node) == "network":
-        lines = [decode_snmp_text(node.name), decode_snmp_text(node.model) or node.role, mac or node.ip]
+        lines = [decode_snmp_text(node.name), decode_snmp_text(node.model) or role_label(node.role), mac or node.ip]
         if mac and node.ip:
             lines.append(node.ip)
         return lines
     return [
         decode_snmp_text(node.name),
-        vendor or mac or node.model or node.ip or node.role,
+        vendor or mac or node.model or node.ip or role_label(node.role),
         node.ip or (mac if vendor else ""),
     ]
 
@@ -646,19 +651,19 @@ class TopologyView(QGraphicsView):
         edit = None
         delete = None
         if node_type == "network" and self.on_node_raw_details:
-            details = menu.addAction("Voir donnees SNMP")
+            details = menu.addAction(tr("Voir les données SNMP"))
         if node_type == "network" and self.on_node_terminals:
-            terminals = menu.addAction("Voir terminaux")
+            terminals = menu.addAction(tr("Voir les terminaux connectés"))
         if self.on_node_edit:
-            edit = menu.addAction("Modifier")
+            edit = menu.addAction(tr("Modifier l'équipement..."))
         if self.on_node_delete:
-            delete = menu.addAction("Supprimer")
+            delete = menu.addAction(tr("Supprimer l'équipement"))
         if menu.actions():
             menu.addSeparator()
-        copy_ip = menu.addAction("Copier IP")
-        copy_mac = menu.addAction("Copier MAC")
-        copy_model = menu.addAction("Copier modele")
-        copy_all = menu.addAction("Copier infos")
+        copy_ip = menu.addAction(tr("Copier l'adresse IP"))
+        copy_mac = menu.addAction(tr("Copier l'adresse MAC"))
+        copy_model = menu.addAction(tr("Copier le modèle"))
+        copy_all = menu.addAction(tr("Copier toutes les informations"))
         action = menu.exec(event.globalPos())
         if not action:
             return
@@ -681,11 +686,11 @@ class TopologyView(QGraphicsView):
             copy_model: node.model,
             copy_all: "\n".join(
                 part for part in [
-                    f"Nom: {node.name}",
+                    f"{tr('Nom')}: {node.name}",
                     f"IP: {node.ip}" if node.ip else "",
                     f"MAC: {mac}" if mac else "",
-                    f"Modele: {node.model}" if node.model else "",
-                    f"Role: {node.role}" if node.role else "",
+                    f"{tr('Modèle')}: {node.model}" if node.model else "",
+                    f"{tr('Rôle')}: {role_label(node.role)}" if node.role else "",
                 ] if part
             ),
         }

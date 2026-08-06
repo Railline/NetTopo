@@ -29,14 +29,27 @@ from PySide6.QtWidgets import (
 )
 
 from lantopo.assets import cache_icon_url, icon_label, list_icons
+from lantopo.i18n import DEVICE_CLASS_LABELS, ROLE_LABELS, device_class_label, role_label, tr
 from lantopo.models import Link, Node, Topology
 from lantopo.oui import normalize_mac, vendor_for_mac
+
+
+def _localize_dialog_buttons(buttons: QDialogButtonBox) -> None:
+    labels = {
+        QDialogButtonBox.Ok: "Valider",
+        QDialogButtonBox.Cancel: "Annuler",
+        QDialogButtonBox.Close: "Fermer",
+    }
+    for standard_button, label in labels.items():
+        button = buttons.button(standard_button)
+        if button is not None:
+            button.setText(tr(label))
 
 
 class NodeDialog(QDialog):
     def __init__(self, node: Node | None = None, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Equipement")
+        self.setWindowTitle(tr("Équipement"))
         self.node = node or Node()
 
         self.name = QLineEdit(self.node.name)
@@ -45,17 +58,20 @@ class NodeDialog(QDialog):
         self.serial = QLineEdit(self.node.serial)
         self.location = QLineEdit(self.node.location)
         self.role = QComboBox()
-        self.role.addItems(["access", "distribution", "core", "router", "firewall", "server", "endpoint", "other"])
-        self.role.setCurrentText(self.node.role)
+        for value in ROLE_LABELS:
+            self.role.addItem(role_label(value), value)
+        role_index = self.role.findData(self.node.role)
+        self.role.setCurrentIndex(max(0, role_index))
         self.device_class = QComboBox()
-        self.device_class.addItems(["network", "terminal", "unknown"])
+        for value in DEVICE_CLASS_LABELS:
+            self.device_class.addItem(device_class_label(value), value)
         current_class = str(self.node.metadata.get("device_class", "")).lower()
         if current_class not in {"network", "terminal", "unknown"}:
             current_class = "network" if self.node.role in {"access", "distribution", "core", "router", "firewall"} else "unknown"
-        self.device_class.setCurrentText(current_class)
+        self.device_class.setCurrentIndex(self.device_class.findData(current_class))
         self.icon = QComboBox()
         self.icon.setEditable(True)
-        self.icon.addItem("Aucune", "")
+        self.icon.addItem(tr("Aucune"), "")
         for path in list_icons():
             self.icon.addItem(icon_label(path), str(path))
         if self.node.icon:
@@ -64,7 +80,7 @@ class NodeDialog(QDialog):
                 self.icon.setCurrentIndex(index)
             else:
                 self.icon.setCurrentText(self.node.icon)
-        browse = QPushButton("Parcourir")
+        browse = QPushButton(tr("Parcourir..."))
         browse.clicked.connect(self.pick_icon)
         self.notes = QTextEdit(self.node.notes)
 
@@ -73,17 +89,18 @@ class NodeDialog(QDialog):
         icon_row.addWidget(browse)
 
         form = QFormLayout()
-        form.addRow("Nom", self.name)
+        form.addRow(tr("Nom"), self.name)
         form.addRow("IP", self.ip)
-        form.addRow("Modele", self.model)
-        form.addRow("Serie", self.serial)
-        form.addRow("Emplacement", self.location)
-        form.addRow("Role", self.role)
-        form.addRow("Classe", self.device_class)
-        form.addRow("Icone", icon_row)
-        form.addRow("Notes", self.notes)
+        form.addRow(tr("Modèle"), self.model)
+        form.addRow(tr("Numéro de série"), self.serial)
+        form.addRow(tr("Emplacement"), self.location)
+        form.addRow(tr("Rôle"), self.role)
+        form.addRow(tr("Catégorie"), self.device_class)
+        form.addRow(tr("Icône"), icon_row)
+        form.addRow(tr("Notes"), self.notes)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        _localize_dialog_buttons(buttons)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
 
@@ -94,9 +111,9 @@ class NodeDialog(QDialog):
     def pick_icon(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
             self,
-            "Choisir une icone",
+            tr("Choisir une icône"),
             "",
-            "Images (*.png *.jpg *.jpeg *.webp *.svg)",
+            f"{tr('Images')} (*.png *.jpg *.jpeg *.webp *.svg)",
         )
         if path:
             self.icon.setCurrentText(path)
@@ -107,8 +124,8 @@ class NodeDialog(QDialog):
         self.node.model = self.model.text().strip()
         self.node.serial = self.serial.text().strip()
         self.node.location = self.location.text().strip()
-        self.node.role = self.role.currentText()
-        self.node.metadata["device_class"] = self.device_class.currentText()
+        self.node.role = str(self.role.currentData())
+        self.node.metadata["device_class"] = str(self.device_class.currentData())
         self.node.metadata["classification_manual"] = True
         current_data = self.icon.currentData()
         current_text = self.icon.currentText().strip()
@@ -127,7 +144,7 @@ class NodeDialog(QDialog):
 class LinkDialog(QDialog):
     def __init__(self, topology: Topology, link: Link | None = None, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Lien")
+        self.setWindowTitle(tr("Liaison"))
         self.topology = topology
         self.link = link or Link()
 
@@ -150,15 +167,16 @@ class LinkDialog(QDialog):
         self.notes = QTextEdit(self.link.notes)
 
         form = QFormLayout()
-        form.addRow("Source", self.source)
-        form.addRow("Port source", self.source_port)
-        form.addRow("Destination", self.target)
-        form.addRow("Port destination", self.target_port)
-        form.addRow("Vitesse", self.speed)
-        form.addRow("Origine", self.protocol)
-        form.addRow("Notes", self.notes)
+        form.addRow(tr("Source"), self.source)
+        form.addRow(tr("Port source"), self.source_port)
+        form.addRow(tr("Destination"), self.target)
+        form.addRow(tr("Port de destination"), self.target_port)
+        form.addRow(tr("Vitesse"), self.speed)
+        form.addRow(tr("Origine"), self.protocol)
+        form.addRow(tr("Notes"), self.notes)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        _localize_dialog_buttons(buttons)
         buttons.accepted.connect(self.validate)
         buttons.rejected.connect(self.reject)
 
@@ -168,7 +186,11 @@ class LinkDialog(QDialog):
 
     def validate(self) -> None:
         if self.source.currentData() == self.target.currentData():
-            QMessageBox.warning(self, "Lien invalide", "La source et la destination doivent etre differentes.")
+            QMessageBox.warning(
+                self,
+                tr("Liaison invalide"),
+                tr("La source et la destination doivent être différentes."),
+            )
             return
         self.accept()
 
@@ -190,7 +212,7 @@ class DiscoveryDialog(QDialog):
         settings: dict[str, object] | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Decouverte SNMP")
+        self.setWindowTitle(tr("Découverte SNMP"))
         settings = settings or {}
 
         self.targets = QTextEdit()
@@ -213,17 +235,18 @@ class DiscoveryDialog(QDialog):
         self.timeout = QLineEdit(str(settings.get("timeout", 1.5)))
 
         self.form = QFormLayout()
-        self.form.addRow(QLabel("Cibles"), self.targets)
+        self.form.addRow(QLabel(tr("Cibles")), self.targets)
         self.form.addRow("Version", self.version)
-        self.form.addRow("Community v2c", self.community)
-        self.form.addRow("Utilisateur v3", self.username)
-        self.form.addRow("Auth protocole v3", self.auth_protocol)
-        self.form.addRow("Auth key v3", self.auth_key)
-        self.form.addRow("Privacy protocole v3", self.privacy_protocol)
-        self.form.addRow("Privacy key v3", self.privacy_key)
-        self.form.addRow("Timeout", self.timeout)
+        self.form.addRow(tr("Communauté v2c"), self.community)
+        self.form.addRow(tr("Utilisateur v3"), self.username)
+        self.form.addRow(tr("Protocole d'authentification v3"), self.auth_protocol)
+        self.form.addRow(tr("Mot de passe d'authentification v3"), self.auth_key)
+        self.form.addRow(tr("Protocole de confidentialité v3"), self.privacy_protocol)
+        self.form.addRow(tr("Mot de passe de confidentialité v3"), self.privacy_key)
+        self.form.addRow(tr("Délai d'attente (s)"), self.timeout)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        _localize_dialog_buttons(buttons)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
 
@@ -288,16 +311,17 @@ def expand_targets(text: str) -> list[str]:
 class NodeDetailsDialog(QDialog):
     def __init__(self, node: Node, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle(f"Details - {node.name}")
+        self.setWindowTitle(tr("Détails - {name}", name=node.name))
         self.resize(900, 620)
 
         tabs = QTabWidget()
-        tabs.addTab(self._info_tab(node), "Infos")
+        tabs.addTab(self._info_tab(node), tr("Informations"))
         if str(node.metadata.get("device_class", "")).lower() != "terminal":
-            tabs.addTab(self._neighbors_tab(node), "Voisins")
-            tabs.addTab(self._mac_table_tab(node), "Table MAC")
+            tabs.addTab(self._neighbors_tab(node), tr("Voisins"))
+            tabs.addTab(self._mac_table_tab(node), tr("Table MAC"))
 
         buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        _localize_dialog_buttons(buttons)
         buttons.rejected.connect(self.reject)
 
         layout = QVBoxLayout(self)
@@ -307,12 +331,13 @@ class NodeDetailsDialog(QDialog):
     def _info_tab(self, node: Node) -> QWidget:
         widget = QWidget()
         form = QFormLayout(widget)
-        form.addRow("Nom", _copyable_text(node.name))
+        form.addRow(tr("Nom"), _copyable_text(node.name))
         form.addRow("IP", _copyable_text(node.ip or "-"))
-        form.addRow("Role", _copyable_text(node.role or "-"))
-        form.addRow("Modele", _copyable_text(node.model or "-"))
-        form.addRow("Emplacement", _copyable_text(node.location or "-"))
-        form.addRow("Classe", _copyable_text(str(node.metadata.get("device_class", "-"))))
+        form.addRow(tr("Rôle"), _copyable_text(role_label(node.role) if node.role else "-"))
+        form.addRow(tr("Modèle"), _copyable_text(node.model or "-"))
+        form.addRow(tr("Emplacement"), _copyable_text(node.location or "-"))
+        node_class = str(node.metadata.get("device_class", "unknown"))
+        form.addRow(tr("Catégorie"), _copyable_text(device_class_label(node_class)))
         mac = _node_mac_address(node) or "-"
         oui = str(node.metadata.get("oui_vendor", "")) or (vendor_for_mac(mac) if mac != "-" else "-")
         if oui == "OUI inconnu":
@@ -329,14 +354,14 @@ class NodeDetailsDialog(QDialog):
                 rows.extend(item for item in value if isinstance(item, dict))
         table = QTableWidget(len(rows), 8)
         table.setHorizontalHeaderLabels([
-            "Protocole",
-            "Nom",
+            tr("Protocole"),
+            tr("Nom"),
             "IP",
-            "MAC chassis",
+            tr("MAC du châssis"),
             "OUI",
-            "Port local",
-            "Port distant",
-            "Classe",
+            tr("Port local"),
+            tr("Port distant"),
+            tr("Catégorie"),
         ])
         for row, item in enumerate(rows):
             values = [
@@ -358,7 +383,7 @@ class NodeDetailsDialog(QDialog):
         mac_table = node.metadata.get("mac_table", [])
         rows = mac_table if isinstance(mac_table, list) else []
         table = QTableWidget(len(rows), 6)
-        table.setHorizontalHeaderLabels(["MAC", "IP", "OUI", "Port", "VLAN", "Statut"])
+        table.setHorizontalHeaderLabels(["MAC", "IP", "OUI", "Port", "VLAN", tr("Statut")])
         for row, item in enumerate(rows):
             if not isinstance(item, dict):
                 continue
@@ -405,14 +430,15 @@ def _node_mac_address(node: Node) -> str:
 class UnknownClassificationDialog(QDialog):
     def __init__(self, topology: Topology, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Classer les noeuds non classes")
+        self.setWindowTitle(tr("Classer les équipements non classés"))
         self.resize(720, 560)
         self.topology = topology
         self.list_widget = QListWidget()
         self.list_widget.setSelectionMode(QListWidget.MultiSelection)
         self.category = QComboBox()
-        self.category.addItems(["network", "terminal", "unknown"])
-        self.apply_button = QPushButton("Appliquer")
+        for value in DEVICE_CLASS_LABELS:
+            self.category.addItem(device_class_label(value), value)
+        self.apply_button = QPushButton(tr("Appliquer"))
         self.apply_button.clicked.connect(self.apply_category)
 
         for node in topology.nodes:
@@ -429,16 +455,17 @@ class UnknownClassificationDialog(QDialog):
         row.addWidget(self.apply_button)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        _localize_dialog_buttons(buttons)
         buttons.rejected.connect(self.reject)
 
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("Selectionne un ou plusieurs noeuds, puis attribue une categorie."))
+        layout.addWidget(QLabel(tr("Sélectionnez un ou plusieurs équipements, puis attribuez une catégorie.")))
         layout.addWidget(self.list_widget, 1)
         layout.addLayout(row)
         layout.addWidget(buttons)
 
     def apply_category(self) -> None:
-        category = self.category.currentText()
+        category = str(self.category.currentData())
         for item in self.list_widget.selectedItems():
             node = self.topology.node_by_id(item.data(Qt.UserRole))
             if not node:
@@ -457,7 +484,7 @@ class UnknownClassificationDialog(QDialog):
 class SettingsDialog(QDialog):
     def __init__(self, settings: dict[str, object], parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Parametres")
+        self.setWindowTitle(tr("Réglages SNMP"))
         self.settings = settings
 
         self.version = QComboBox()
@@ -487,18 +514,19 @@ class SettingsDialog(QDialog):
         self.monitor_interval.setValue(int(settings.get("monitor_interval", 5)))
 
         self.form = QFormLayout()
-        self.form.addRow("Version SNMP", self.version)
-        self.form.addRow("Community v2c", self.community)
-        self.form.addRow("Utilisateur v3", self.username)
-        self.form.addRow("Auth protocole v3", self.auth_protocol)
-        self.form.addRow("Auth key v3", self.auth_key)
-        self.form.addRow("Privacy protocole v3", self.privacy_protocol)
-        self.form.addRow("Privacy key v3", self.privacy_key)
-        self.form.addRow("Timeout SNMP", self.timeout)
-        self.form.addRow("Threads max", self.threads)
-        self.form.addRow("Monitoring intervalle (s)", self.monitor_interval)
+        self.form.addRow("SNMP", self.version)
+        self.form.addRow(tr("Communauté v2c"), self.community)
+        self.form.addRow(tr("Utilisateur v3"), self.username)
+        self.form.addRow(tr("Protocole d'authentification v3"), self.auth_protocol)
+        self.form.addRow(tr("Mot de passe d'authentification v3"), self.auth_key)
+        self.form.addRow(tr("Protocole de confidentialité v3"), self.privacy_protocol)
+        self.form.addRow(tr("Mot de passe de confidentialité v3"), self.privacy_key)
+        self.form.addRow(tr("Délai d'attente (s)"), self.timeout)
+        self.form.addRow(tr("Nombre maximal de tâches simultanées"), self.threads)
+        self.form.addRow(tr("Intervalle de surveillance (s)"), self.monitor_interval)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        _localize_dialog_buttons(buttons)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
 
@@ -558,7 +586,7 @@ class ChangeReportDialog(QDialog):
         ("target_oui", "OUI cible"),
         ("target_port", "Port distant"),
         ("protocol", "Protocole"),
-        ("speed", "Capacite"),
+        ("speed", "Capacité"),
         ("reason", "Raison"),
     ]
 
@@ -569,9 +597,9 @@ class ChangeReportDialog(QDialog):
         self.rows = rows
         self.report = self.rows_to_text(rows)
 
-        summary = QLabel(f"{len(rows)} changement(s) detecte(s)")
+        summary = QLabel(tr("{count} changement(s) détecté(s)", count=len(rows)))
         self.table = QTableWidget(len(rows), len(self.HEADERS))
-        self.table.setHorizontalHeaderLabels([label for _key, label in self.HEADERS])
+        self.table.setHorizontalHeaderLabels([tr(label) for _key, label in self.HEADERS])
         self.table.setAlternatingRowColors(True)
         self.table.setSelectionBehavior(QTableWidget.SelectRows)
         self.table.setSelectionMode(QTableWidget.ExtendedSelection)
@@ -587,8 +615,8 @@ class ChangeReportDialog(QDialog):
         self.table.horizontalHeader().setSectionResizeMode(len(self.HEADERS) - 1, QHeaderView.Stretch)
         self.table.setSortingEnabled(True)
 
-        save_button = QPushButton("Enregistrer en TXT")
-        close_button = QPushButton("Fermer")
+        save_button = QPushButton(tr("Enregistrer en TXT..."))
+        close_button = QPushButton(tr("Fermer"))
         save_button.clicked.connect(self.save_report)
         close_button.clicked.connect(self.accept)
 
@@ -603,7 +631,7 @@ class ChangeReportDialog(QDialog):
         layout.addLayout(buttons)
 
     def rows_to_text(self, rows: list[dict[str, str]]) -> str:
-        labels = [label for _key, label in self.HEADERS]
+        labels = [tr(label) for _key, label in self.HEADERS]
         lines = ["\t".join(labels)]
         for row in rows:
             values = [str(row.get(key, "")).replace("\t", " ") for key, _label in self.HEADERS]
@@ -611,7 +639,12 @@ class ChangeReportDialog(QDialog):
         return "\n".join(lines)
 
     def save_report(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(self, "Enregistrer le rapport", "", "Texte (*.txt)")
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            tr("Enregistrer le rapport"),
+            "",
+            f"{tr('Texte')} (*.txt)",
+        )
         if not path:
             return
         target = path if path.lower().endswith(".txt") else f"{path}.txt"

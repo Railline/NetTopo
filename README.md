@@ -40,6 +40,7 @@ l'utilisateur pour corriger et organiser la topologie.
 - import et sauvegarde des projets au format JSON ;
 - export de la topologie en PNG/SVG et des inventaires en Excel ;
 - icônes personnalisables depuis le dossier `assets/icons`.
+- interface disponible en français et en anglais, modifiable sans redémarrage.
 
 ### Sécurité des identifiants SNMP
 
@@ -121,6 +122,7 @@ and ARP enrichment while keeping the topology fully editable by the user.
 - JSON project import and save;
 - PNG/SVG topology exports and Excel inventory exports;
 - customizable icons from the `assets/icons` directory.
+- French and English interface switching without restarting the application.
 
 ### SNMP credential security
 

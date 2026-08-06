@@ -10,6 +10,7 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 
 from lantopo.branding import APP_NAME, ASSETS_DIR
+from lantopo.i18n import tr
 
 IEEE_OUI_URL = "https://standards-oui.ieee.org/oui/oui.txt"
 
@@ -116,7 +117,7 @@ def update_local_oui_database(
     with urlopen(request, timeout=15) as response:
         while True:
             if cancelled and cancelled():
-                raise RuntimeError("Mise a jour OUI annulee")
+                raise RuntimeError(tr("Mise à jour OUI annulée"))
             chunk = response.read(256 * 1024)
             if not chunk:
                 break
@@ -124,10 +125,10 @@ def update_local_oui_database(
     payload = b"".join(chunks).decode("utf-8", errors="replace")
     parsed = parse_ieee_oui(payload)
     if not parsed:
-        raise ValueError("La reponse IEEE ne contient aucune entree OUI exploitable.")
+        raise ValueError(tr("La réponse IEEE ne contient aucune entrée OUI exploitable."))
     path = _first_writable_oui_path()
     if path is None:
-        raise OSError("Aucun emplacement local accessible pour ecrire la base OUI.")
+        raise OSError(tr("Aucun emplacement local accessible pour écrire la base OUI."))
     path.write_text(json.dumps(parsed, ensure_ascii=False, indent=2, sort_keys=True), encoding="utf-8")
     OUI_VENDORS.clear()
     OUI_VENDORS.update(BUILTIN_OUI_VENDORS)

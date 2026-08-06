@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Callable
 from ipaddress import ip_address, ip_network
 
+from lantopo.i18n import tr
 from lantopo.models import Node, Topology
 from lantopo.oui import normalize_mac
 
@@ -46,7 +47,7 @@ def read_arp_cache() -> tuple[dict[str, str], list[str]]:
             **_hidden_process_options(),
         )
     except (OSError, subprocess.SubprocessError) as exc:
-        return {}, [f"Lecture ARP impossible: {exc}"]
+        return {}, [tr("Lecture de la table ARP impossible : {error}", error=exc)]
     text = "\n".join([result.stdout, result.stderr])
     return parse_arp_output(text), []
 
@@ -146,7 +147,7 @@ def _expand_networks(
             else:
                 hosts = (str(ip_address(item)),)
         except ValueError as exc:
-            errors.append(f"Cible ARP ignoree '{item}': {exc}")
+            errors.append(tr("Cible ARP ignorée '{target}' : {error}", target=item, error=exc))
             continue
         for host in hosts:
             if host not in seen:
@@ -159,7 +160,10 @@ def _expand_networks(
             break
     if limit_reached:
         errors.append(
-            f"Scan ARP limite a {max_targets} adresses. Fractionne les grands reseaux en sous-reseaux plus petits."
+            tr(
+                "Analyse ARP limitée à {count} adresses. Découpez les grands réseaux en sous-réseaux plus petits.",
+                count=max_targets,
+            )
         )
     return targets
 

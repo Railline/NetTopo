@@ -8,6 +8,7 @@ from threading import Event, Lock
 from PySide6.QtCore import QObject, Signal
 
 from lantopo.arp_discovery import scan_arp
+from lantopo.i18n import tr
 from lantopo.models import Node, Topology
 from lantopo.monitoring import CounterSample, poll_link_counters, rates_from_samples
 from lantopo.oui import IEEE_OUI_URL, update_local_oui_database
@@ -92,7 +93,11 @@ class MonitoringWorker(QObject):
             )
             rates, samples, offline = rates_from_samples(self.previous, counters)
         except Exception as exc:
-            self.finished.emit({}, {"samples": {}, "offline": set()}, [f"Monitoring interrompu: {exc}"])
+            self.finished.emit(
+                {},
+                {"samples": {}, "offline": set()},
+                [tr("Monitoring interrompu : {error}", error=exc)],
+            )
             return
         self.finished.emit(
             rates,
@@ -143,7 +148,7 @@ class ArpScanWorker(QObject):
                 cancelled=self._cancelled.is_set,
             )
         except Exception as exc:
-            self.finished.emit({}, [f"Scan ARP interrompu: {exc}"])
+            self.finished.emit({}, [tr("Recherche ARP interrompue : {error}", error=exc)])
             return
         self.finished.emit(table, errors)
 
@@ -160,5 +165,5 @@ def _safe_discover(
             cancelled=cancelled,
         )
     except Exception as exc:
-        targets = ", ".join(config.targets[:3]) or "profil sans cible"
-        return [], [f"Decouverte interrompue ({targets}): {exc}"]
+        targets = ", ".join(config.targets[:3]) or tr("profil sans cible")
+        return [], [tr("Découverte interrompue ({targets}) : {error}", targets=targets, error=exc)]

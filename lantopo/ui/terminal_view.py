@@ -8,6 +8,7 @@ from PySide6.QtCore import QTimer, Qt
 from PySide6.QtWidgets import QDialog, QLineEdit, QTableWidget, QTableWidgetItem, QVBoxLayout
 
 from lantopo.layout import auto_layout
+from lantopo.i18n import tr
 from lantopo.models import Link, Node, Topology
 from lantopo.oui import vendor_for_mac
 from lantopo.ui.canvas import TopologyScene, TopologyView, node_device_class, node_mac_address
@@ -23,7 +24,7 @@ class TerminalCanvasDialog(QDialog):
         blink_node_id: str = "",
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle(f"Terminaux - {switch.name}")
+        self.setWindowTitle(tr("Terminaux connectés à {name}", name=switch.name))
         self.resize(1100, 760)
         self.switch = switch
         self.source_topology = topology
@@ -31,7 +32,7 @@ class TerminalCanvasDialog(QDialog):
         self.mac_rows_by_mac, self.mac_rows_by_port = self._build_mac_table_indexes()
         self.blink_node_id = blink_node_id
         self.search = QLineEdit(initial_query)
-        self.search.setPlaceholderText("Rechercher par MAC, OUI, IP, nom...")
+        self.search.setPlaceholderText(tr("Rechercher par MAC, OUI, IP ou nom..."))
         self.table = QTableWidget()
         self.scene = TopologyScene()
         self.view = TopologyView(self.scene)
@@ -102,7 +103,7 @@ class TerminalCanvasDialog(QDialog):
                     metadata=dict(link.metadata),
                 )
             )
-        return Topology(name=f"Terminaux {self.switch.name}", nodes=nodes, links=links)
+        return Topology(name=tr("Terminaux connectés à {name}", name=self.switch.name), nodes=nodes, links=links)
 
     def _matches(self, node: Node, query: str) -> bool:
         mac = node_mac_address(node)
@@ -117,7 +118,7 @@ class TerminalCanvasDialog(QDialog):
         ]
         self.table.setRowCount(len(terminals))
         self.table.setColumnCount(5)
-        self.table.setHorizontalHeaderLabels(["Nom", "IP", "MAC", "OUI", "Port switch"])
+        self.table.setHorizontalHeaderLabels([tr("Nom"), "IP", "MAC", "OUI", tr("Port du switch")])
         for row, node in enumerate(terminals):
             values = [
                 node.name,

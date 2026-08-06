@@ -4,7 +4,7 @@ from pathlib import Path
 from time import monotonic
 
 from PySide6.QtCore import QSize, QThread, QTimer, Qt
-from PySide6.QtGui import QAction, QIcon
+from PySide6.QtGui import QAction, QActionGroup, QIcon
 from PySide6.QtWidgets import (
     QCheckBox,
     QFileDialog,
@@ -29,6 +29,7 @@ from lantopo.assets import ensure_asset_dirs
 from lantopo.branding import APP_NAME, app_logo_path
 from lantopo.credentials import CredentialLoadReport, CredentialProtectionError
 from lantopo.exporters import export_scene_png, export_scene_svg, export_topology_xlsx
+from lantopo.i18n import current_language, set_language, tr
 from lantopo.layout import auto_layout
 from lantopo.link_style import SPEED_STYLES
 from lantopo.monitoring import CounterSample
@@ -96,10 +97,10 @@ class MainWindow(QMainWindow):
         self.node_list = QListWidget()
         self.link_list = QListWidget()
         self.search = QLineEdit()
-        self.show_network = QCheckBox("Equipements reseau")
-        self.show_terminals = QCheckBox("Terminaux")
-        self.show_unknown = QCheckBox("Non classes")
-        self.status = QLabel("Pret")
+        self.show_network = QCheckBox()
+        self.show_terminals = QCheckBox()
+        self.show_unknown = QCheckBox()
+        self.status = QLabel()
         self.progress = QProgressBar()
         self.progress.setVisible(False)
         self.progress.setMaximumWidth(220)
@@ -120,54 +121,45 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(self.view)
         self._build_actions()
         self._build_sidebar()
+        self.retranslate_ui()
+        self.status.setText(tr("Prêt"))
         self.statusBar().addWidget(self.status, 1)
         self.statusBar().addPermanentWidget(self.progress)
         self.apply_filters()
         self.refresh_lists()
 
     def _build_actions(self) -> None:
-        toolbar = QToolBar("Outils")
-        toolbar.setMovable(False)
-        toolbar.setIconSize(QSize(22, 22))
-        self.addToolBar(toolbar)
+        self.toolbar = QToolBar(self)
+        self.toolbar.setMovable(False)
+        self.toolbar.setIconSize(QSize(22, 22))
+        self.addToolBar(self.toolbar)
 
-        new_action = QAction("Nouveau", self)
-        open_action = QAction("Ouvrir", self)
-        save_action = QAction("Sauver", self)
-        save_as_action = QAction("Sauver sous", self)
-        add_node_action = QAction("Ajouter switch", self)
-        add_link_action = QAction("Ajouter lien", self)
-        discovery_action = QAction("Decouverte SNMP", self)
-        refresh_action = QAction("Refresh SNMP", self)
-        monitoring_action = QAction("Monitoring", self)
-        optimize_action = QAction("Optimiser layout", self)
-        cleanup_action = QAction("Nettoyer liens MAC", self)
-        arp_scan_action = QAction("Scan ARP IP", self)
-        classify_unknown_action = QAction("Classer non classes", self)
-        settings_action = QAction("Parametres", self)
-        update_oui_action = QAction("Maj OUI IEEE", self)
-        export_png_action = QAction("Export PNG", self)
-        export_svg_action = QAction("Export SVG", self)
-        export_xlsx_action = QAction("Export Excel", self)
-
-        new_action.triggered.connect(self.new_project)
-        open_action.triggered.connect(self.open_project)
-        save_action.triggered.connect(self.save_project)
-        save_as_action.triggered.connect(self.save_project_as)
-        add_node_action.triggered.connect(self.add_node)
-        add_link_action.triggered.connect(self.add_link)
-        discovery_action.triggered.connect(self.run_discovery)
-        refresh_action.triggered.connect(self.refresh_snmp)
-        monitoring_action.triggered.connect(self.toggle_monitoring)
-        optimize_action.triggered.connect(self.optimize_layout)
-        cleanup_action.triggered.connect(self.cleanup_mac_links)
-        arp_scan_action.triggered.connect(self.scan_arp_ips)
-        classify_unknown_action.triggered.connect(self.classify_unknown_nodes)
-        settings_action.triggered.connect(self.open_settings)
-        update_oui_action.triggered.connect(self.update_oui_database)
-        export_png_action.triggered.connect(self.export_png)
-        export_svg_action.triggered.connect(self.export_svg)
-        export_xlsx_action.triggered.connect(self.export_xlsx)
+        handlers = {
+            "new": self.new_project,
+            "open": self.open_project,
+            "save": self.save_project,
+            "save_as": self.save_project_as,
+            "add_node": self.add_node,
+            "add_link": self.add_link,
+            "discover": self.run_discovery,
+            "refresh": self.refresh_snmp,
+            "monitor": self.toggle_monitoring,
+            "optimize": self.optimize_layout,
+            "cleanup": self.cleanup_mac_links,
+            "arp": self.scan_arp_ips,
+            "classify": self.classify_unknown_nodes,
+            "settings": self.open_settings,
+            "update_oui": self.update_oui_database,
+            "export_png": self.export_png,
+            "export_svg": self.export_svg,
+            "export_xlsx": self.export_xlsx,
+        }
+        self.actions: dict[str, QAction] = {}
+        for name, handler in handlers.items():
+            action = QAction(self)
+            action.triggered.connect(lambda checked=False, callback=handler: callback())
+            self.actions[name] = action
+        self.actions["monitor"].setCheckable(True)
 
         title = QLabel(APP_NAME)
         title.setObjectName("appTitle")
@@ -175,83 +167,126 @@ class MainWindow(QMainWindow):
         if logo_path.exists():
             logo = QLabel()
             logo.setPixmap(QIcon(str(logo_path)).pixmap(28, 28))
-            toolbar.addWidget(logo)
-        toolbar.addWidget(title)
-        toolbar.addSeparator()
+            self.toolbar.addWidget(logo)
+        self.toolbar.addWidget(title)
+        self.toolbar.addSeparator()
 
-        toolbar.addWidget(self.build_toolbar_menu_button(
-            "Fichier",
-            [new_action, open_action, save_action, save_as_action],
-            "Ouvrir les actions de fichier.",
-        ))
-        toolbar.addWidget(self.build_toolbar_menu_button(
-            "Topologie",
-            [
-                add_node_action,
-                add_link_action,
-                discovery_action,
-                refresh_action,
-                monitoring_action,
-                optimize_action,
-                cleanup_action,
-                arp_scan_action,
-                classify_unknown_action,
-            ],
-            "Ouvrir les actions de topologie et de decouverte.",
-        ))
-        toolbar.addWidget(self.build_toolbar_menu_button(
-            "Export",
-            [export_png_action, export_svg_action, export_xlsx_action],
-            "Ouvrir les exports disponibles.",
-        ))
-        toolbar.addWidget(self.build_toolbar_menu_button(
-            "Parametres",
-            [settings_action, update_oui_action],
-            "Ouvrir les reglages et mises a jour.",
-        ))
-
-        file_menu = self.menuBar().addMenu("Fichier")
-        file_menu.addActions([new_action, open_action, save_action, save_as_action])
-        export_menu = self.menuBar().addMenu("Export")
-        export_menu.addActions([export_png_action, export_svg_action, export_xlsx_action])
-        topology_menu = self.menuBar().addMenu("Topologie")
-        topology_menu.addActions([
-            add_node_action,
-            add_link_action,
-            discovery_action,
-            refresh_action,
-            monitoring_action,
-            optimize_action,
-            cleanup_action,
-            arp_scan_action,
-            classify_unknown_action,
-        ])
-        settings_menu = self.menuBar().addMenu("Parametres")
-        settings_menu.addAction(settings_action)
-        settings_menu.addAction(update_oui_action)
-        self.menuBar().setVisible(False)
-        descriptions = {
-            new_action: "Créer une nouvelle topologie vide.",
-            open_action: "Ouvrir un fichier de topologie JSON.",
-            save_action: "Sauvegarder le projet courant.",
-            add_node_action: "Ajouter un équipement manuellement.",
-            add_link_action: "Ajouter une liaison manuellement.",
-            discovery_action: "Scanner les équipements via SNMP.",
-            refresh_action: "Mettre à jour les infos SNMP sans replacer la carte.",
-            monitoring_action: "Activer ou arrêter le monitoring des liens.",
-            optimize_action: "Réorganiser uniquement les nœuds visibles.",
-            cleanup_action: "Supprimer les faux liens déduits de tables MAC uplink.",
-            arp_scan_action: "Scanner le réseau en ARP pour associer des IP aux MAC des terminaux.",
-            classify_unknown_action: "Attribuer une catégorie aux nœuds non classés.",
-            settings_action: "Modifier les timeouts, threads et paramètres SNMP par défaut.",
-            update_oui_action: "Telecharger la liste officielle IEEE et mettre a jour la base OUI locale.",
-            export_png_action: "Exporter la topologie en image PNG.",
-            export_svg_action: "Exporter la topologie en SVG.",
-            export_xlsx_action: "Exporter les donnees SNMP et terminaux dans un fichier Excel.",
+        groups = {
+            "project": ["new", "open", "save", "save_as"],
+            "topology": ["add_node", "add_link", "optimize", "cleanup", "classify"],
+            "discovery": ["discover", "refresh", "monitor", "arp"],
+            "export": ["export_png", "export_svg", "export_xlsx"],
+            "preferences": ["settings", "update_oui"],
         }
-        for action, description in descriptions.items():
+        self.toolbar_buttons: dict[str, QToolButton] = {}
+        for group_name, action_names in groups.items():
+            button = self.build_toolbar_menu_button(
+                "",
+                [self.actions[name] for name in action_names],
+                "",
+            )
+            self.toolbar_buttons[group_name] = button
+            self.toolbar.addWidget(button)
+
+        self.language_group = QActionGroup(self)
+        self.language_group.setExclusive(True)
+        self.language_actions = {
+            "fr": QAction("Français", self),
+            "en": QAction("English", self),
+        }
+        self.language_menu = QMenu(self)
+        for language, action in self.language_actions.items():
+            action.setCheckable(True)
+            self.language_group.addAction(action)
+            self.language_menu.addAction(action)
+            action.triggered.connect(
+                lambda checked=False, code=language: self.change_language(code) if checked else None
+            )
+        preferences_menu = self.toolbar_buttons["preferences"].menu()
+        if preferences_menu is not None:
+            preferences_menu.addSeparator()
+            preferences_menu.addMenu(self.language_menu)
+        self.menuBar().setVisible(False)
+
+    def retranslate_ui(self) -> None:
+        action_texts = {
+            "new": "Nouveau projet",
+            "open": "Ouvrir un projet...",
+            "save": "Enregistrer",
+            "save_as": "Enregistrer sous...",
+            "add_node": "Ajouter un équipement...",
+            "add_link": "Ajouter une liaison...",
+            "discover": "Découvrir via SNMP...",
+            "refresh": "Actualiser les données SNMP",
+            "monitor": "Arrêter la surveillance" if self.monitor_timer.isActive() else "Démarrer la surveillance",
+            "optimize": "Réorganiser la vue",
+            "cleanup": "Nettoyer les liaisons MAC",
+            "arp": "Rechercher les IP par ARP...",
+            "classify": "Classer les équipements...",
+            "settings": "Réglages SNMP...",
+            "update_oui": "Mettre à jour la base OUI",
+            "export_png": "Exporter en PNG...",
+            "export_svg": "Exporter en SVG...",
+            "export_xlsx": "Exporter vers Excel...",
+        }
+        descriptions = {
+            "new": "Créer une nouvelle topologie vide.",
+            "open": "Ouvrir un projet de topologie JSON.",
+            "save": "Enregistrer le projet courant.",
+            "save_as": "Enregistrer une copie du projet courant.",
+            "add_node": "Ajouter manuellement un équipement réseau ou terminal.",
+            "add_link": "Ajouter manuellement une liaison entre deux équipements.",
+            "discover": "Découvrir des équipements et leurs voisins par SNMP.",
+            "refresh": "Actualiser les informations SNMP sans déplacer les nœuds.",
+            "monitor": "Démarrer ou arrêter la surveillance des liaisons.",
+            "optimize": "Réorganiser uniquement les nœuds actuellement visibles.",
+            "cleanup": "Supprimer les liaisons erronées déduites des tables MAC.",
+            "arp": "Associer des adresses IP aux MAC des terminaux par ARP.",
+            "classify": "Attribuer une catégorie aux équipements non classés.",
+            "settings": "Modifier les délais, la concurrence et les réglages SNMP par défaut.",
+            "update_oui": "Télécharger la liste IEEE et actualiser la base OUI locale.",
+            "export_png": "Exporter la topologie dans une image PNG.",
+            "export_svg": "Exporter la topologie dans un fichier SVG.",
+            "export_xlsx": "Exporter les équipements et terminaux dans un classeur Excel.",
+        }
+        for name, action in self.actions.items():
+            action.setText(tr(action_texts[name]))
+            description = tr(descriptions[name])
             action.setToolTip(description)
             action.setStatusTip(description)
+
+        toolbar_specs = {
+            "project": ("Projet", "Ouvrir les commandes du projet."),
+            "topology": ("Topologie", "Ouvrir les outils d'édition de la topologie."),
+            "discovery": ("Découverte", "Ouvrir les outils de découverte et de surveillance."),
+            "export": ("Exporter", "Ouvrir les formats d'export disponibles."),
+            "preferences": ("Préférences", "Ouvrir les réglages, la langue et les données locales."),
+        }
+        self.toolbar.setWindowTitle(tr("Outils"))
+        for name, (label, tooltip) in toolbar_specs.items():
+            self.toolbar_buttons[name].setText(tr(label))
+            self.toolbar_buttons[name].setToolTip(tr(tooltip))
+        self.language_menu.setTitle(tr("Langue"))
+        self.language_actions[current_language()].setChecked(True)
+
+        self.show_network.setText(tr("Équipements réseau"))
+        self.show_terminals.setText(tr("Terminaux"))
+        self.show_unknown.setText(tr("Non classés"))
+        self.search.setPlaceholderText(tr("Rechercher par MAC, OUI, IP ou nom..."))
+        if hasattr(self, "sidebar_title"):
+            self.sidebar_title.setText(tr("Topologie"))
+            self.equipment_section_label.setText(tr("Équipements"))
+            self.link_section_label.setText(tr("Liaisons"))
+            self.legend_section_label.setText(tr("Légende des vitesses"))
+        self.scene.refresh()
+
+    def change_language(self, language: str) -> None:
+        if language == current_language():
+            return
+        set_language(language)
+        self.retranslate_ui()
+        message = "Interface passée en français." if language == "fr" else "Interface switched to English."
+        self.set_status(tr(message))
 
     def build_toolbar_menu_button(self, label: str, actions: list[QAction], tooltip: str) -> QToolButton:
         button = QToolButton(self)
@@ -267,13 +302,13 @@ class MainWindow(QMainWindow):
         sidebar = QWidget()
         sidebar.setMaximumWidth(330)
         layout = QVBoxLayout(sidebar)
-        title = QLabel("Topologie")
-        title.setStyleSheet("font-size: 18pt; font-weight: 700;")
-        layout.addWidget(title)
-        self.search.setPlaceholderText("Rechercher MAC, OUI, IP, nom...")
+        self.sidebar_title = QLabel()
+        self.sidebar_title.setStyleSheet("font-size: 18pt; font-weight: 700;")
+        layout.addWidget(self.sidebar_title)
         self.search.returnPressed.connect(self.run_search)
         layout.addWidget(self.search)
-        layout.addWidget(QLabel("Equipements"))
+        self.equipment_section_label = QLabel()
+        layout.addWidget(self.equipment_section_label)
         self.show_network.setChecked(True)
         self.show_terminals.setChecked(False)
         self.show_unknown.setChecked(False)
@@ -284,9 +319,11 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.show_terminals)
         layout.addWidget(self.show_unknown)
         layout.addWidget(self.node_list, 1)
-        layout.addWidget(QLabel("Liens"))
+        self.link_section_label = QLabel()
+        layout.addWidget(self.link_section_label)
         layout.addWidget(self.link_list, 1)
-        layout.addWidget(QLabel("Legende vitesses"))
+        self.legend_section_label = QLabel()
+        layout.addWidget(self.legend_section_label)
         for _key, label, color in SPEED_STYLES:
             legend = QLabel(f"<span style='color:{color}; font-size:18px;'>━━</span> {label}")
             legend.setTextFormat(Qt.RichText)
@@ -307,16 +344,16 @@ class MainWindow(QMainWindow):
         self.store_topology_settings()
         self.scene.set_topology(self.topology)
         self.refresh_lists()
-        self.set_status("Nouvelle topologie")
+        self.set_status(tr("Nouvelle topologie"))
 
     def open_project(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Ouvrir", "", "NetTopo JSON (*.json)")
+        path, _ = QFileDialog.getOpenFileName(self, tr("Ouvrir un projet"), "", "NetTopo JSON (*.json)")
         if not path:
             return
         try:
             topology = load_project(path)
         except (OSError, ValueError) as error:
-            QMessageBox.critical(self, "Ouverture impossible", str(error))
+            QMessageBox.critical(self, tr("Ouverture impossible"), str(error))
             return
         self.project_path = Path(path)
         self.topology = topology
@@ -325,22 +362,27 @@ class MainWindow(QMainWindow):
         self.last_snmp_config = self.config_from_topology()
         self.scene.set_topology(self.topology)
         self.refresh_lists()
-        self.set_status(f"Projet ouvert: {self.project_path.name}")
+        self.set_status(tr("Projet ouvert : {name}", name=self.project_path.name))
         report = getattr(self.topology, "_credential_load_report", CredentialLoadReport())
         if report.unavailable_fields:
             QMessageBox.warning(
                 self,
-                "Identifiants SNMP indisponibles",
-                f"{report.unavailable_fields} identifiant(s) SNMP ne peuvent pas etre "
-                "dechiffres avec ce compte Windows. Renseignez-les a nouveau avant le "
-                "prochain scan ou monitoring.",
+                tr("Identifiants SNMP indisponibles"),
+                tr(
+                    "{count} identifiant(s) SNMP ne peuvent pas être déchiffrés avec ce compte Windows. "
+                    "Saisissez-les à nouveau avant la prochaine découverte ou surveillance.",
+                    count=report.unavailable_fields,
+                ),
             )
         elif report.legacy_plaintext_fields:
             QMessageBox.information(
                 self,
-                "Protection des identifiants SNMP",
-                f"Ce projet contient {report.legacy_plaintext_fields} identifiant(s) SNMP "
-                "herite(s) en clair. Enregistrez le projet pour les proteger automatiquement.",
+                tr("Protection des identifiants SNMP"),
+                tr(
+                    "Ce projet contient {count} identifiant(s) SNMP hérité(s) en clair. "
+                    "Enregistrez le projet pour les protéger automatiquement.",
+                    count=report.legacy_plaintext_fields,
+                ),
             )
 
     def save_project(self) -> None:
@@ -350,10 +392,10 @@ class MainWindow(QMainWindow):
         self.store_topology_settings()
         if not self._write_project(self.project_path):
             return
-        self.set_status(f"Projet sauve: {self.project_path.name}")
+        self.set_status(tr("Projet enregistré : {name}", name=self.project_path.name))
 
     def save_project_as(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(self, "Sauver sous", "", "NetTopo JSON (*.json)")
+        path, _ = QFileDialog.getSaveFileName(self, tr("Enregistrer le projet sous"), "", "NetTopo JSON (*.json)")
         if not path:
             return
         project_path = Path(path)
@@ -363,13 +405,13 @@ class MainWindow(QMainWindow):
         if not self._write_project(project_path):
             return
         self.project_path = project_path
-        self.set_status(f"Projet sauve: {self.project_path.name}")
+        self.set_status(tr("Projet enregistré : {name}", name=self.project_path.name))
 
     def _write_project(self, path: Path) -> bool:
         try:
             save_project(path, self.topology)
         except (CredentialProtectionError, OSError, ValueError) as error:
-            QMessageBox.critical(self, "Enregistrement impossible", str(error))
+            QMessageBox.critical(self, tr("Enregistrement impossible"), str(error))
             return False
         return True
 
@@ -384,7 +426,7 @@ class MainWindow(QMainWindow):
                 self.topology.nodes.append(item)
             self.scene.refresh()
             self.refresh_lists()
-            self.set_status(f"Switch ajoute: {item.name}")
+            self.set_status(tr("Équipement ajouté : {name}", name=item.name))
 
     def edit_selected_node(self) -> None:
         node = self.current_node()
@@ -405,11 +447,15 @@ class MainWindow(QMainWindow):
         self.topology.remove_node(node.id)
         self.scene.refresh()
         self.refresh_lists()
-        self.set_status(f"Switch supprime: {node.name}")
+        self.set_status(tr("Équipement supprimé : {name}", name=node.name))
 
     def add_link(self, link: Link | None = None) -> None:
         if len(self.topology.nodes) < 2:
-            QMessageBox.information(self, "Lien", "Il faut au moins deux equipements.")
+            QMessageBox.information(
+                self,
+                tr("Liaison"),
+                tr("Il faut au moins deux équipements pour créer une liaison."),
+            )
             return
         dialog = LinkDialog(self.topology, link, self)
         if dialog.exec():
@@ -418,7 +464,7 @@ class MainWindow(QMainWindow):
                 self.topology.links.append(item)
             self.scene.refresh()
             self.refresh_lists()
-            self.set_status("Lien mis a jour")
+            self.set_status(tr("Liaison mise à jour"))
 
     def edit_selected_link(self) -> None:
         link = self.current_link()
@@ -432,7 +478,7 @@ class MainWindow(QMainWindow):
         self.topology.links = [item for item in self.topology.links if item.id != link.id]
         self.scene.refresh()
         self.refresh_lists()
-        self.set_status("Lien supprime")
+        self.set_status(tr("Liaison supprimée"))
 
     def run_discovery(self) -> None:
         dialog = DiscoveryDialog(self, self.snmp_settings)
@@ -454,14 +500,20 @@ class MainWindow(QMainWindow):
 
     def start_discovery(self, config: SnmpConfig | list[SnmpConfig], do_layout: bool) -> None:
         if self.discovery_thread and self.discovery_thread.isRunning():
-            self.set_status("Decouverte deja en cours...")
+            self.set_status(tr("Une découverte SNMP est déjà en cours..."))
             return
         self.discovery_do_layout = do_layout
         configs = config if isinstance(config, list) else [config]
         target_count = sum(len(item.targets) for item in configs)
         profile_count = len(configs)
-        profile_text = f" / {profile_count} profil(s)" if profile_count > 1 else ""
-        self.set_status(f"Decouverte en cours sur {target_count} cible(s){profile_text}...")
+        profile_text = tr(" / {count} profil(s)", count=profile_count) if profile_count > 1 else ""
+        self.set_status(
+            tr(
+                "Découverte SNMP sur {count} cible(s){profiles}...",
+                count=target_count,
+                profiles=profile_text,
+            )
+        )
         self.progress.setRange(0, max(1, target_count))
         self.progress.setValue(0)
         self.progress.setFormat(f"0 / {target_count}")
@@ -482,7 +534,7 @@ class MainWindow(QMainWindow):
         self.progress.setRange(0, max(1, total))
         self.progress.setValue(completed)
         self.progress.setFormat(f"{completed} / {total}")
-        self.set_status(f"Refresh SNMP: {completed}/{total} - {target}")
+        self.set_status(tr("SNMP : {completed}/{total} - {target}", completed=completed, total=total, target=target))
 
     def discovery_finished(self, nodes: list[Node], errors: list[str]) -> None:
         self.progress.setVisible(False)
@@ -558,39 +610,45 @@ class MainWindow(QMainWindow):
         self.refresh_lists()
         if do_layout:
             self.fit_topology()
-        message = (
-            f"{added} equipement(s) ajoute(s), {updated} mis a jour, "
-            f"{neighbor_count} voisin(s) LLDP/CDP lu(s), "
-            f"{len(lldp_links) + len(mac_links)} lien(s) cree(s)."
+        message = tr(
+            "{added} équipement(s) ajouté(s), {updated} actualisé(s), {neighbors} voisin(s) "
+            "LLDP/CDP lu(s), {links} liaison(s) créée(s).",
+            added=added,
+            updated=updated,
+            neighbors=neighbor_count,
+            links=len(lldp_links) + len(mac_links),
         )
         if unresolved_added:
-            message += f" {unresolved_added} voisin(s) non resolu(s) ajoute(s)."
+            message += tr(" {count} voisin(s) non résolu(s) ajouté(s).", count=unresolved_added)
         if cleaned_links:
-            message += f" {cleaned_links} lien(s) auto nettoye(s)."
+            message += tr(" {count} liaison(s) automatique(s) nettoyée(s).", count=cleaned_links)
         if merged_duplicates:
-            message += f" {merged_duplicates} doublon(s) fusionne(s)."
+            message += tr(" {count} doublon(s) fusionné(s).", count=merged_duplicates)
         if changed_links:
-            message += f" {len(changed_links)} lien(s) a verifier."
+            message += tr(" {count} liaison(s) à vérifier.", count=len(changed_links))
         if added_link_reports:
-            message += f" {len(added_link_reports)} ajout(s) detecte(s)."
+            message += tr(" {count} ajout(s) détecté(s).", count=len(added_link_reports))
         if errors:
-            message += f" {len(errors)} erreur(s)."
-            QMessageBox.information(self, "Decouverte terminee", message + "\n\n" + "\n".join(errors[:12]))
+            message += tr(" {count} erreur(s).", count=len(errors))
+            QMessageBox.information(self, tr("Découverte terminée"), message + "\n\n" + "\n".join(errors[:12]))
         if changed_links or added_link_reports:
             self.show_change_report(changed_links, added_link_reports)
         elif not errors and neighbor_count == 0 and nodes:
             QMessageBox.information(
                 self,
-                "Decouverte terminee",
+                tr("Découverte terminée"),
                 message
-                + "\n\nAucun voisin LLDP/CDP n'a ete remonte par SNMP. "
-                + "Verifie que LLDP ou CDP est active sur les switchs et visible dans la vue SNMP utilisee.",
+                + "\n\n"
+                + tr(
+                    "Aucun voisin LLDP/CDP n'a été remonté par SNMP. Vérifiez que LLDP ou CDP "
+                    "est actif sur les switchs et visible dans la vue SNMP utilisée."
+                ),
             )
         self.set_status(message)
 
     def show_change_report(self, changed_links: list[dict[str, str]], added_links: list[dict[str, str]]) -> None:
         rows = added_links + changed_links
-        ChangeReportDialog("Rapport Refresh SNMP", rows, self).exec()
+        ChangeReportDialog(tr("Rapport d'actualisation SNMP"), rows, self).exec()
 
     def describe_added_links(self, links: list[Link]) -> list[dict[str, str]]:
         reports: list[dict[str, str]] = []
@@ -605,7 +663,7 @@ class MainWindow(QMainWindow):
                     source,
                     target,
                     link,
-                    "Nouveau lien detecte au refresh SNMP",
+                    tr("Nouvelle liaison détectée lors de l'actualisation SNMP"),
                 )
             )
         return reports
@@ -679,8 +737,8 @@ class MainWindow(QMainWindow):
         if not same_port:
             if matching_elsewhere:
                 ports = ", ".join(str(item.get("local_port", "?")) for item in matching_elsewhere)
-                return ("DEPLACEMENT", "Voisin retrouve sur un autre port", ports)
-            return ("ABSENT", "Le port local n'apparait plus dans LLDP/CDP", "")
+                return ("DEPLACEMENT", tr("Voisin retrouvé sur un autre port"), ports)
+            return ("ABSENT", tr("Le port local n'apparaît plus dans LLDP/CDP"), "")
         for item in same_port:
             remote_values = {
                 str(item.get("remote_port", "")),
@@ -697,12 +755,12 @@ class MainWindow(QMainWindow):
                 return None
         if matching_elsewhere:
             ports = ", ".join(str(item.get("local_port", "?")) for item in matching_elsewhere)
-            return ("DEPLACEMENT", "Voisin retrouve sur un autre port", ports)
+            return ("DEPLACEMENT", tr("Voisin retrouvé sur un autre port"), ports)
         visible = ", ".join(
             str(item.get("remote_name") or item.get("remote_chassis_id") or item.get("remote_port") or "?")
             for item in same_port
         )
-        return ("CHANGEMENT", f"Voisin different sur ce port: {visible}", "")
+        return ("CHANGEMENT", tr("Voisin différent sur ce port : {value}", value=visible), "")
 
     def mac_link_change_reason(self, source: Node, target: Node, link: Link) -> tuple[str, str, str] | None:
         target_mac = node_mac_address(target) or normalize_mac(link.target_port)
@@ -710,13 +768,13 @@ class MainWindow(QMainWindow):
             return None
         mac_table = source.metadata.get("mac_table", [])
         if not isinstance(mac_table, list):
-            return ("ABSENT", "Table MAC absente au refresh", "")
+            return ("ABSENT", tr("Table MAC absente lors de l'actualisation"), "")
         rows = [
             row for row in mac_table
             if isinstance(row, dict) and normalize_mac(str(row.get("mac", ""))).upper() == target_mac.upper()
         ]
         if not rows:
-            return ("ABSENT", f"MAC {target_mac} absente de la table MAC", "")
+            return ("ABSENT", tr("MAC {mac} absente de la table MAC", mac=target_mac), "")
         same_port = [
             row for row in rows
             if _port_key(str(row.get("port", ""))) == _port_key(link.source_port)
@@ -729,7 +787,7 @@ class MainWindow(QMainWindow):
                 target.ip = str(same_port[0].get("ip", ""))
             return None
         ports = ", ".join(str(row.get("port", "?")) for row in rows)
-        return ("DEPLACEMENT", f"MAC {target_mac} vue sur un autre port", ports)
+        return ("DEPLACEMENT", tr("MAC {mac} vue sur un autre port", mac=target_mac), ports)
 
     def change_report_row(
         self,
@@ -744,7 +802,7 @@ class MainWindow(QMainWindow):
         source_info = self.node_report_parts(source)
         target_info = self.node_report_parts(target)
         return {
-            "type": event_type,
+            "type": tr({"DEPLACEMENT": "DÉPLACEMENT"}.get(event_type, event_type)),
             "source_name": source_info["name"],
             "source_ip": source_info["ip"],
             "source_mac": source_info["mac"],
@@ -800,28 +858,32 @@ class MainWindow(QMainWindow):
         removed = prune_mac_table_links(self.topology)
         self.scene.refresh()
         self.refresh_lists()
-        self.set_status(f"{removed} lien(s) MAC nettoye(s)")
+        self.set_status(tr("{count} liaison(s) MAC nettoyée(s)", count=removed))
 
     def scan_arp_ips(self) -> None:
         if self.arp_thread and self.arp_thread.isRunning():
-            self.set_status("Scan ARP deja en cours...")
+            self.set_status(tr("Une recherche ARP est déjà en cours..."))
             return
         defaults = "\n".join(infer_default_networks(self.topology))
         networks_raw, ok = QInputDialog.getMultiLineText(
             self,
-            "Scan ARP IP",
-            "Reseaux ou IP a scanner, un par ligne:",
+            tr("Recherche d'adresses IP par ARP"),
+            tr("Réseaux ou IP à analyser, un par ligne :"),
             defaults,
         )
         if not ok:
             return
         networks = [line.strip() for line in networks_raw.replace(",", "\n").splitlines() if line.strip()]
         if not networks:
-            QMessageBox.information(self, "Scan ARP IP", "Aucun reseau a scanner.")
+            QMessageBox.information(
+                self,
+                tr("Recherche d'adresses IP par ARP"),
+                tr("Aucun réseau à analyser."),
+            )
             return
         timeout_ms = int(float(self.snmp_settings.get("timeout", 1.5)) * 1000)
         max_workers = int(self.snmp_settings.get("max_concurrency", 16))
-        self.set_status(f"Scan ARP en cours sur {len(networks)} cible(s)...")
+        self.set_status(tr("Recherche ARP sur {count} cible(s)...", count=len(networks)))
         self.progress.setRange(0, 0)
         self.progress.setVisible(True)
         self.arp_thread = QThread(self)
@@ -840,10 +902,18 @@ class MainWindow(QMainWindow):
         updated = apply_arp_to_topology(self.topology, arp_table)
         self.scene.refresh()
         self.refresh_lists()
-        message = f"Scan ARP termine: {len(arp_table)} entree(s), {updated} IP ajoutee(s)."
+        message = tr(
+            "Recherche ARP terminée : {entries} entrée(s), {updated} IP ajoutée(s).",
+            entries=len(arp_table),
+            updated=updated,
+        )
         if errors:
-            message += f" {len(errors)} avertissement(s)."
-            QMessageBox.information(self, "Scan ARP IP", message + "\n\n" + "\n".join(errors[:12]))
+            message += tr(" {count} avertissement(s).", count=len(errors))
+            QMessageBox.information(
+                self,
+                tr("Recherche d'adresses IP par ARP"),
+                message + "\n\n" + "\n".join(errors[:12]),
+            )
         self.set_status(message)
 
     def toggle_monitoring(self) -> None:
@@ -855,20 +925,30 @@ class MainWindow(QMainWindow):
                 link.metadata.pop("monitor_state", None)
             self.scene.refresh_links()
             self.refresh_lists()
-            self.set_status("Monitoring arrete")
+            self.actions["monitor"].setChecked(False)
+            self.retranslate_ui()
+            self.set_status(tr("Surveillance arrêtée"))
             return
         configs = self.discovery_configs_from_topology()
         if not configs:
             QMessageBox.information(
                 self,
-                "Monitoring",
-                "Aucun switch avec IP dans la topologie. Ajoute une IP ou lance une decouverte SNMP.",
+                tr("Démarrer la surveillance"),
+                tr("Aucun switch avec une IP n'est disponible. Ajoutez une IP ou lancez une découverte SNMP."),
             )
+            self.actions["monitor"].setChecked(False)
             return
         self.monitor_samples.clear()
         self.poll_monitoring()
         self.monitor_timer.start()
-        self.set_status(f"Monitoring actif - refresh {self.snmp_settings['monitor_interval']}s")
+        self.actions["monitor"].setChecked(True)
+        self.retranslate_ui()
+        self.set_status(
+            tr(
+                "Surveillance active - actualisation toutes les {seconds} s",
+                seconds=self.snmp_settings["monitor_interval"],
+            )
+        )
 
     def poll_monitoring(self) -> None:
         configs = self.discovery_configs_from_topology()
@@ -921,14 +1001,20 @@ class MainWindow(QMainWindow):
         self.scene.refresh_links()
         self.refresh_lists()
         if errors:
-            self.set_status(f"Monitoring: {len(errors)} erreur(s), {len(rates)} lien(s) mis a jour")
+            self.set_status(
+                tr(
+                    "Surveillance : {errors} erreur(s), {links} liaison(s) actualisée(s)",
+                    errors=len(errors),
+                    links=len(rates),
+                )
+            )
 
     def optimize_layout(self) -> None:
         self.optimize_visible_layout()
         self.scene.refresh()
         self.refresh_lists()
         self.fit_topology()
-        self.set_status("Layout optimise")
+        self.set_status(tr("Vue réorganisée"))
 
     def optimize_visible_layout(self) -> None:
         visible_ids = {
@@ -946,25 +1032,25 @@ class MainWindow(QMainWindow):
         auto_layout(sub_topology)
 
     def export_png(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(self, "Exporter PNG", "", "PNG (*.png)")
+        path, _ = QFileDialog.getSaveFileName(self, tr("Exporter en PNG..."), "", "PNG (*.png)")
         if not path:
             return
         export_scene_png(self.scene, Path(path).with_suffix(".png"))
-        self.set_status("Export PNG termine")
+        self.set_status(tr("Export PNG terminé"))
 
     def export_svg(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(self, "Exporter SVG", "", "SVG (*.svg)")
+        path, _ = QFileDialog.getSaveFileName(self, tr("Exporter en SVG..."), "", "SVG (*.svg)")
         if not path:
             return
         export_scene_svg(self.scene, Path(path).with_suffix(".svg"))
-        self.set_status("Export SVG termine")
+        self.set_status(tr("Export SVG terminé"))
 
     def export_xlsx(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(self, "Exporter Excel", "", "Excel (*.xlsx)")
+        path, _ = QFileDialog.getSaveFileName(self, tr("Exporter vers Excel..."), "", "Excel (*.xlsx)")
         if not path:
             return
         export_topology_xlsx(self.topology, Path(path).with_suffix(".xlsx"))
-        self.set_status("Export Excel termine")
+        self.set_status(tr("Export Excel terminé"))
 
     def refresh_lists(self) -> None:
         nodes_by_id = {node.id: node for node in self.topology.nodes}
@@ -1037,7 +1123,7 @@ class MainWindow(QMainWindow):
                 item = self.scene.node_items.get(node.id)
                 if item:
                     self.view.centerOn(item)
-                self.set_status(f"Trouve: {node.name}")
+                self.set_status(tr("Trouvé : {name}", name=node.name))
                 return
         for terminal in self.topology.nodes:
             if node_device_class(terminal) != "terminal" or not self.node_matches_query(terminal, query):
@@ -1046,9 +1132,9 @@ class MainWindow(QMainWindow):
             if switch:
                 dialog = TerminalCanvasDialog(self.topology, switch, self, initial_query=query, blink_node_id=terminal.id)
                 dialog.exec()
-                self.set_status(f"Terminal trouve sur {switch.name}")
+                self.set_status(tr("Terminal trouvé sur {name}", name=switch.name))
                 return
-        self.set_status("Aucun resultat")
+        self.set_status(tr("Aucun résultat"))
 
     def node_matches_query(self, node: Node, query: str) -> bool:
         mac = node_mac_address(node)
@@ -1083,13 +1169,13 @@ class MainWindow(QMainWindow):
         self.monitor_timer.setInterval(int(self.snmp_settings["monitor_interval"]) * 1000)
         if self.last_snmp_config is not None:
             self.apply_settings_to_config(self.last_snmp_config)
-        self.set_status("Parametres mis a jour")
+        self.set_status(tr("Réglages mis à jour"))
 
     def update_oui_database(self) -> None:
         if self.oui_thread and self.oui_thread.isRunning():
-            self.set_status("Mise a jour OUI deja en cours...")
+            self.set_status(tr("Une mise à jour OUI est déjà en cours..."))
             return
-        self.set_status("Mise a jour de la base OUI IEEE...")
+        self.set_status(tr("Mise à jour de la base OUI IEEE..."))
         self.progress.setRange(0, 0)
         self.progress.setVisible(True)
         self.oui_thread = QThread(self)
@@ -1106,17 +1192,21 @@ class MainWindow(QMainWindow):
     def oui_update_finished(self, count: int, path: str, error: str) -> None:
         self.progress.setVisible(False)
         if error:
-            QMessageBox.warning(self, "Mise a jour OUI", f"Impossible de mettre a jour la base OUI.\n\n{error}")
-            self.set_status("Erreur mise a jour OUI")
+            QMessageBox.warning(
+                self,
+                tr("Mise à jour OUI"),
+                tr("Impossible de mettre à jour la base OUI.\n\n{error}", error=error),
+            )
+            self.set_status(tr("Erreur de mise à jour OUI"))
             return
         self.refresh_node_oui_vendors()
         self.scene.refresh()
         self.refresh_lists()
-        self.set_status(f"Base OUI mise a jour: {count} entree(s)")
+        self.set_status(tr("Base OUI mise à jour : {count} entrée(s)", count=count))
         QMessageBox.information(
             self,
-            "Mise a jour OUI",
-            f"Base OUI locale mise a jour avec {count} entree(s).\n\n{path}",
+            tr("Mise à jour OUI"),
+            tr("Base OUI locale mise à jour avec {count} entrée(s).\n\n{path}", count=count, path=path),
         )
 
     def refresh_node_oui_vendors(self) -> None:

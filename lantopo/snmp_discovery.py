@@ -6,6 +6,7 @@ from ipaddress import ip_address
 import re
 from typing import Any, Callable
 
+from lantopo.i18n import tr
 from lantopo.models import Link, Node, Topology
 from lantopo.oui import normalize_mac, vendor_for_mac
 from lantopo.ports import port_key
@@ -99,7 +100,7 @@ def discover(
             usmNoPrivProtocol,
         )
     except ImportError:
-        return [], ["La dependance pysnmp n'est pas installee."]
+        return [], [tr("La dépendance pysnmp n'est pas installée.")]
 
     nodes: list[Node] = []
     errors: list[str] = []
@@ -487,7 +488,13 @@ def discover(
                     async with asyncio.timeout(target_budget):
                         await query_target(target)
                 except TimeoutError:
-                    errors.append(f"{target}: delai global de decouverte depasse ({target_budget:.0f}s)")
+                    errors.append(
+                        tr(
+                            "{target} : délai global de découverte dépassé ({seconds:.0f} s)",
+                            target=target,
+                            seconds=target_budget,
+                        )
+                    )
                 except Exception as exc:
                     errors.append(f"{target}: {exc}")
                 finally:

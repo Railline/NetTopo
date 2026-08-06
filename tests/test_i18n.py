@@ -47,12 +47,14 @@ class InternationalizationTests(unittest.TestCase):
         window = MainWindow()
         self.assertEqual(window.toolbar_buttons["project"].text(), "Projet")
         self.assertEqual(window.actions["refresh"].text(), "Actualiser les données SNMP")
+        self.assertEqual(window.actions["arp"].text(), "Associer les IP (cache + ARP)...")
 
         set_language("en", persist=False)
         window.retranslate_ui()
 
         self.assertEqual(window.toolbar_buttons["project"].text(), "Project")
         self.assertEqual(window.actions["refresh"].text(), "Refresh SNMP data")
+        self.assertEqual(window.actions["arp"].text(), "Match IP addresses (cache + ARP)...")
         self.assertEqual(window.show_unknown.text(), "Unclassified")
         window.close()
 

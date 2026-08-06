@@ -3,6 +3,28 @@
 Les changements notables de NetTopo sont documentés dans ce fichier.
 Notable changes to NetTopo are documented in this file.
 
+## [0.2.1] - 2026-08-06
+
+### Français
+
+- lecture de la table ARP locale avant tout envoi de paquets ;
+- import automatique des associations IP/MAC et des noms disponibles dans le
+  cache d'Advanced IP Scanner ;
+- scan actif ignoré lorsque les caches suffisent ;
+- exclusion des VLAN et sous-réseaux non directement connectés, car ARP ne
+  traverse pas les routeurs ;
+- conservation des noms SNMP et des noms saisis manuellement.
+
+### English
+
+- reads the local ARP table before sending any packets;
+- automatically imports IP/MAC mappings and available names from the Advanced
+  IP Scanner cache;
+- skips active scanning when passive caches are sufficient;
+- excludes VLANs and subnets that are not directly connected because ARP does
+  not cross routers;
+- preserves SNMP names and manually entered names.
+
 ## [0.2.0] - 2026-08-06
 
 ### Français

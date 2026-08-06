@@ -7,7 +7,7 @@ from threading import Event, Lock
 
 from PySide6.QtCore import QObject, Signal
 
-from lantopo.arp_discovery import scan_arp
+from lantopo.arp_discovery import discover_ip_mac
 from lantopo.i18n import tr
 from lantopo.models import Node, Topology
 from lantopo.monitoring import CounterSample, poll_link_counters, rates_from_samples
@@ -127,13 +127,20 @@ class OuiUpdateWorker(QObject):
 
 
 class ArpScanWorker(QObject):
-    finished = Signal(dict, list)
+    finished = Signal(dict, dict, list, object)
 
-    def __init__(self, networks: list[str], timeout_ms: int = 250, max_workers: int = 64) -> None:
+    def __init__(
+        self,
+        networks: list[str],
+        timeout_ms: int = 250,
+        max_workers: int = 64,
+        target_macs: set[str] | None = None,
+    ) -> None:
         super().__init__()
         self.networks = networks
         self.timeout_ms = timeout_ms
         self.max_workers = max_workers
+        self.target_macs = target_macs
         self._cancelled = Event()
 
     def cancel(self) -> None:
@@ -141,16 +148,22 @@ class ArpScanWorker(QObject):
 
     def run(self) -> None:
         try:
-            table, errors = scan_arp(
+            table, hostnames, errors, stats = discover_ip_mac(
                 self.networks,
                 self.timeout_ms,
                 self.max_workers,
                 cancelled=self._cancelled.is_set,
+                target_macs=self.target_macs,
             )
         except Exception as exc:
-            self.finished.emit({}, [tr("Recherche ARP interrompue : {error}", error=exc)])
+            self.finished.emit(
+                {},
+                {},
+                [tr("Recherche IP interrompue : {error}", error=exc)],
+                None,
+            )
             return
-        self.finished.emit(table, errors)
+        self.finished.emit(table, hostnames, errors, stats)
 
 
 def _safe_discover(

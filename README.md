@@ -41,6 +41,8 @@ l'utilisateur pour corriger et organiser la topologie.
 - export de la topologie en PNG/SVG et des inventaires en Excel ;
 - icônes personnalisables depuis le dossier `assets/icons`.
 - interface disponible en français et en anglais, modifiable sans redémarrage.
+- enrichissement IP passif depuis la table ARP Windows et le cache d'Advanced
+  IP Scanner avant tout scan actif.
 
 ### Sécurité des identifiants SNMP
 
@@ -123,6 +125,8 @@ and ARP enrichment while keeping the topology fully editable by the user.
 - PNG/SVG topology exports and Excel inventory exports;
 - customizable icons from the `assets/icons` directory.
 - French and English interface switching without restarting the application.
+- passive IP enrichment from the Windows ARP table and Advanced IP Scanner
+  cache before any active scan.
 
 ### SNMP credential security
 

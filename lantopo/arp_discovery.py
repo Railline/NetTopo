@@ -1,17 +1,109 @@
 from __future__ import annotations
 
+import json
+import os
 import platform
 import re
+import struct
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from collections.abc import Callable
-from ipaddress import ip_address, ip_network
+from dataclasses import dataclass
+from ipaddress import IPv4Address, IPv4Network, ip_address, ip_network
+from pathlib import Path
+from tempfile import gettempdir
 
 from lantopo.i18n import tr
 from lantopo.models import Node, Topology
 from lantopo.oui import normalize_mac
 
 MAX_ARP_TARGETS = 4096
+MAX_ADVANCED_SCANNER_CACHE_BYTES = 64 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class IpMacDiscoveryStats:
+    local_arp_entries: int = 0
+    advanced_scanner_entries: int = 0
+    advanced_scanner_names: int = 0
+    active_targets: int = 0
+    skipped_remote_targets: int = 0
+    unresolved_target_macs: int = 0
+
+    @property
+    def active_scan_used(self) -> bool:
+        return self.active_targets > 0
+
+
+@dataclass(frozen=True)
+class AdvancedIpScannerRecord:
+    ip: str
+    mac: str
+    name: str = ""
+
+
+def discover_ip_mac(
+    networks: list[str],
+    timeout_ms: int = 250,
+    max_workers: int = 64,
+    cancelled: Callable[[], bool] | None = None,
+    target_macs: set[str] | None = None,
+    local_networks: list[str] | None = None,
+) -> tuple[dict[str, str], dict[str, str], list[str], IpMacDiscoveryStats]:
+    errors: list[str] = []
+
+    # Passive sources are always read first. The live Windows ARP table wins
+    # over Advanced IP Scanner's historical cache when both contain a MAC.
+    local_arp, arp_errors = read_arp_cache()
+    scanner_cache, scanner_names, scanner_errors = read_advanced_ip_scanner_cache()
+    errors.extend(arp_errors)
+    errors.extend(scanner_errors)
+    merged = dict(scanner_cache)
+    merged.update(local_arp)
+
+    normalized_targets = _normalize_target_macs(target_macs)
+    needs_active_scan = target_macs is None or bool(normalized_targets - merged.keys())
+    active_targets: list[str] = []
+    skipped_remote_targets = 0
+
+    if networks and needs_active_scan and not (cancelled and cancelled()):
+        expanded = _expand_networks(networks, errors, MAX_ARP_TARGETS)
+        connected = read_local_ipv4_networks() if local_networks is None else _parse_networks(local_networks)
+        if connected:
+            active_targets, skipped_remote_targets = _filter_local_targets(expanded, connected)
+            if skipped_remote_targets:
+                errors.append(
+                    tr(
+                        "{count} cible(s) hors des sous-réseaux directement connectés ignorée(s) : ARP ne traverse pas les routeurs.",
+                        count=skipped_remote_targets,
+                    )
+                )
+        else:
+            active_targets = expanded
+
+        if active_targets:
+            def ping_target(ip: str) -> None:
+                if not cancelled or not cancelled():
+                    _ping(ip, timeout_ms)
+
+            with ThreadPoolExecutor(max_workers=max(1, max_workers)) as executor:
+                list(executor.map(ping_target, active_targets))
+
+            if not (cancelled and cancelled()):
+                refreshed_arp, refresh_errors = read_arp_cache()
+                errors.extend(refresh_errors)
+                local_arp.update(refreshed_arp)
+                merged.update(refreshed_arp)
+
+    stats = IpMacDiscoveryStats(
+        local_arp_entries=len(local_arp),
+        advanced_scanner_entries=len(scanner_cache),
+        advanced_scanner_names=len(scanner_names),
+        active_targets=len(active_targets),
+        skipped_remote_targets=skipped_remote_targets,
+        unresolved_target_macs=len(normalized_targets - merged.keys()),
+    )
+    return merged, scanner_names, errors, stats
 
 
 def scan_arp(
@@ -19,21 +111,16 @@ def scan_arp(
     timeout_ms: int = 250,
     max_workers: int = 64,
     cancelled: Callable[[], bool] | None = None,
+    target_macs: set[str] | None = None,
 ) -> tuple[dict[str, str], list[str]]:
-    errors: list[str] = []
-    targets = _expand_networks(networks, errors, MAX_ARP_TARGETS)
-    if targets:
-        def ping_target(ip: str) -> None:
-            if not cancelled or not cancelled():
-                _ping(str(ip), timeout_ms)
-
-        with ThreadPoolExecutor(max_workers=max(1, max_workers)) as executor:
-            list(executor.map(ping_target, targets))
-    if cancelled and cancelled():
-        return {}, errors
-    arp_table, parse_errors = read_arp_cache()
-    errors.extend(parse_errors)
-    return arp_table, errors
+    table, _names, errors, _stats = discover_ip_mac(
+        networks,
+        timeout_ms,
+        max_workers,
+        cancelled=cancelled,
+        target_macs=target_macs,
+    )
+    return table, errors
 
 
 def read_arp_cache() -> tuple[dict[str, str], list[str]]:
@@ -69,21 +156,202 @@ def parse_arp_output(text: str) -> dict[str, str]:
     return table
 
 
-def apply_arp_to_topology(topology: Topology, arp_table: dict[str, str]) -> int:
-    updated = 0
+def advanced_ip_scanner_cache_paths() -> list[Path]:
+    temp_dir = Path(gettempdir())
+    bases = [
+        Path.home(),
+        Path.cwd(),
+        temp_dir,
+        temp_dir / "Advanced IP Scanner 2",
+        temp_dir / "Advanced Port Scanner 2",
+    ]
+    user_profile = os.environ.get("USERPROFILE")
+    if user_profile:
+        bases.append(Path(user_profile))
+
+    paths: list[Path] = []
+    seen: set[str] = set()
+    for base in bases:
+        path = base / "advanced_ip_scanner_MAC.bin"
+        key = str(path).casefold()
+        if key not in seen and path.is_file():
+            seen.add(key)
+            paths.append(path)
+    return paths
+
+
+def read_advanced_ip_scanner_cache(
+    paths: list[Path] | None = None,
+) -> tuple[dict[str, str], dict[str, str], list[str]]:
+    address_candidates: dict[str, set[str]] = {}
+    name_candidates: dict[str, set[str]] = {}
+    errors: list[str] = []
+    for path in paths if paths is not None else advanced_ip_scanner_cache_paths():
+        try:
+            if path.stat().st_size > MAX_ADVANCED_SCANNER_CACHE_BYTES:
+                raise ValueError(tr("fichier trop volumineux"))
+            records = parse_advanced_ip_scanner_records(path.read_bytes())
+        except (OSError, ValueError, struct.error) as exc:
+            errors.append(
+                tr(
+                    "Cache Advanced IP Scanner illisible ({path}) : {error}",
+                    path=path,
+                    error=exc,
+                )
+            )
+            continue
+        for record in records:
+            address_candidates.setdefault(record.mac, set()).add(record.ip)
+            if record.name:
+                name_candidates.setdefault(record.mac, set()).add(record.name)
+
+    addresses = {
+        mac: next(iter(values))
+        for mac, values in address_candidates.items()
+        if len(values) == 1
+    }
+    names = {
+        mac: next(iter(values))
+        for mac, values in name_candidates.items()
+        if len(values) == 1
+    }
+    return addresses, names, errors
+
+
+def parse_advanced_ip_scanner_cache(data: bytes) -> dict[str, str]:
+    candidates: dict[str, set[str]] = {}
+    for record in parse_advanced_ip_scanner_records(data):
+        candidates.setdefault(record.mac, set()).add(record.ip)
+    return {
+        mac: next(iter(addresses))
+        for mac, addresses in candidates.items()
+        if len(addresses) == 1
+    }
+
+
+def parse_advanced_ip_scanner_records(data: bytes) -> list[AdvancedIpScannerRecord]:
+    if len(data) < 4:
+        raise ValueError(tr("fichier trop court"))
+    if len(data) > MAX_ADVANCED_SCANNER_CACHE_BYTES:
+        raise ValueError(tr("fichier trop volumineux"))
+
+    position = 0
+
+    def read_u32() -> int:
+        nonlocal position
+        if position + 4 > len(data):
+            raise ValueError(tr("fin de fichier inattendue"))
+        value = struct.unpack_from(">I", data, position)[0]
+        position += 4
+        return value
+
+    def read_variant() -> tuple[int, bytes | str | None]:
+        nonlocal position
+        type_id = read_u32()
+        if position >= len(data):
+            raise ValueError(tr("fin de fichier inattendue"))
+        is_null = data[position]
+        position += 1
+        size = read_u32()
+        if size == 0xFFFFFFFF or is_null:
+            return type_id, None
+        if size > len(data) - position:
+            raise ValueError(tr("taille de champ invalide"))
+        raw = data[position:position + size]
+        position += size
+        if type_id == 12:  # QMetaType::QByteArray
+            return type_id, raw
+        if type_id == 10:  # QMetaType::QString
+            if size % 2:
+                raise ValueError(tr("chaîne UTF-16 invalide"))
+            return type_id, raw.decode("utf-16-be")
+        raise ValueError(tr("type de champ Qt inconnu : {type_id}", type_id=type_id))
+
+    record_count = read_u32()
+    if record_count > 1_000_000:
+        raise ValueError(tr("nombre d'entrées invalide"))
+
+    records: list[AdvancedIpScannerRecord] = []
+    for _index in range(record_count):
+        ip = str(IPv4Address(read_u32()))
+        value_count = read_u32()
+        if value_count > 16:
+            raise ValueError(tr("nombre de champs invalide"))
+        values = [read_variant() for _value in range(value_count)]
+        mac = next(
+            (
+                ":".join(f"{octet:02X}" for octet in value)
+                for type_id, value in values
+                if type_id == 12 and isinstance(value, bytes) and len(value) == 6
+            ),
+            "",
+        )
+        raw_name = next(
+            (
+                value.strip()
+                for type_id, value in values
+                if type_id == 10 and isinstance(value, str) and value.strip()
+            ),
+            "",
+        )
+        if mac:
+            records.append(
+                AdvancedIpScannerRecord(
+                    ip=ip,
+                    mac=mac,
+                    name=_usable_scanner_name(raw_name, ip, mac),
+                )
+            )
+
+    if position != len(data):
+        raise ValueError(tr("données supplémentaires inattendues"))
+    return records
+
+
+def apply_ip_mac_to_topology(
+    topology: Topology,
+    arp_table: dict[str, str],
+    hostnames: dict[str, str] | None = None,
+) -> tuple[int, int]:
+    ip_updates = 0
+    name_updates = 0
+    hostnames = hostnames or {}
     for node in topology.nodes:
         mac = _node_mac(topology, node)
-        if not mac or mac not in arp_table:
+        if not mac:
             continue
-        ip = arp_table[mac]
-        if node.ip == ip:
+        if mac in arp_table:
+            ip = arp_table[mac]
+            if node.ip != ip and (not node.ip or node.metadata.get("arp_discovered_ip")):
+                node.ip = ip
+                node.metadata["arp_discovered_ip"] = ip
+                ip_updates += 1
+
+        hostname = hostnames.get(mac, "").strip()
+        if not hostname:
             continue
+        if node.metadata.get("hostname") != hostname:
+            node.metadata["hostname"] = hostname
+            name_updates += 1
+        if _node_name_is_placeholder(node, mac):
+            node.name = hostname
+    return ip_updates, name_updates
+
+
+def apply_arp_to_topology(topology: Topology, arp_table: dict[str, str]) -> int:
+    ip_updates, _name_updates = apply_ip_mac_to_topology(topology, arp_table)
+    return ip_updates
+
+
+def topology_macs_requiring_ip(topology: Topology) -> set[str]:
+    required: set[str] = set()
+    for node in topology.nodes:
         if node.ip and not node.metadata.get("arp_discovered_ip"):
             continue
-        node.ip = ip
-        node.metadata["arp_discovered_ip"] = ip
-        updated += 1
-    return updated
+        mac = _node_mac(topology, node)
+        if mac:
+            required.add(mac)
+    return required
 
 
 def _node_mac(topology: Topology, node: Node) -> str:
@@ -107,6 +375,49 @@ def _node_mac(topology: Topology, node: Node) -> str:
             node.metadata["mac_address"] = mac
             return mac
     return ""
+
+
+def _node_name_is_placeholder(node: Node, mac: str) -> bool:
+    if str(node.metadata.get("device_class", "unknown")) == "network":
+        return False
+    name = node.name.strip()
+    normalized = name.casefold()
+    vendor = str(node.metadata.get("oui_vendor", "")).strip().casefold()
+    generic_names = {
+        "",
+        "terminal",
+        "endpoint",
+        "device",
+        "équipement",
+        "equipement",
+        "unknown",
+        "inconnu",
+        "other",
+        "autre",
+    }
+    return (
+        normalized in generic_names
+        or normalize_mac(name).upper() == mac
+        or (node.ip and name == node.ip)
+        or normalized.startswith(("voisin ", "neighbor "))
+        or (vendor and normalized == vendor)
+    )
+
+
+def _usable_scanner_name(value: str, ip: str, mac: str) -> str:
+    name = value.strip()
+    if not name or name in {"-", "?"} or name == ip:
+        return ""
+    try:
+        ip_address(name)
+        return ""
+    except ValueError:
+        pass
+    if normalize_mac(name).upper() == mac:
+        return ""
+    if not any(character.isalpha() for character in name):
+        return ""
+    return name
 
 
 def infer_default_networks(topology: Topology) -> list[str]:
@@ -166,6 +477,91 @@ def _expand_networks(
             )
         )
     return targets
+
+
+def _normalize_target_macs(values: set[str] | None) -> set[str]:
+    if values is None:
+        return set()
+    return {
+        normalized
+        for value in values
+        if (normalized := normalize_mac(value).upper()) and len(normalized) == 17
+    }
+
+
+def read_local_ipv4_networks() -> list[IPv4Network]:
+    if platform.system().lower() != "windows":
+        return []
+    command = [
+        "powershell.exe",
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        (
+            "Get-NetIPAddress -AddressFamily IPv4 | "
+            "Where-Object {$_.AddressState -eq 'Preferred' -and $_.IPAddress -ne '127.0.0.1'} | "
+            "Select-Object IPAddress,PrefixLength | ConvertTo-Json -Compress"
+        ),
+    ]
+    try:
+        result = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+            **_hidden_process_options(),
+        )
+        if result.returncode != 0 or not result.stdout.strip():
+            return []
+        payload = json.loads(result.stdout)
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+        return []
+
+    items = payload if isinstance(payload, list) else [payload]
+    networks: list[IPv4Network] = []
+    seen: set[str] = set()
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        try:
+            network = ip_network(
+                f"{item.get('IPAddress', '')}/{int(item.get('PrefixLength', 32))}",
+                strict=False,
+            )
+        except (TypeError, ValueError):
+            continue
+        if isinstance(network, IPv4Network) and str(network) not in seen:
+            seen.add(str(network))
+            networks.append(network)
+    return networks
+
+
+def _parse_networks(values: list[str]) -> list[IPv4Network]:
+    networks: list[IPv4Network] = []
+    for value in values:
+        try:
+            network = ip_network(value, strict=False)
+        except ValueError:
+            continue
+        if isinstance(network, IPv4Network):
+            networks.append(network)
+    return networks
+
+
+def _filter_local_targets(
+    targets: list[str],
+    local_networks: list[IPv4Network],
+) -> tuple[list[str], int]:
+    local: list[str] = []
+    skipped = 0
+    for target in targets:
+        address = IPv4Address(target)
+        if any(address in network for network in local_networks):
+            local.append(target)
+        else:
+            skipped += 1
+    return local, skipped
 
 
 def _ping(ip: str, timeout_ms: int) -> None:

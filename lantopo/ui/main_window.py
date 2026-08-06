@@ -24,7 +24,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from lantopo.arp_discovery import apply_arp_to_topology, infer_default_networks
+from lantopo.arp_discovery import (
+    IpMacDiscoveryStats,
+    apply_ip_mac_to_topology,
+    infer_default_networks,
+    topology_macs_requiring_ip,
+)
 from lantopo.assets import ensure_asset_dirs
 from lantopo.branding import APP_NAME, app_logo_path
 from lantopo.credentials import CredentialLoadReport, CredentialProtectionError
@@ -221,7 +226,7 @@ class MainWindow(QMainWindow):
             "monitor": "Arrêter la surveillance" if self.monitor_timer.isActive() else "Démarrer la surveillance",
             "optimize": "Réorganiser la vue",
             "cleanup": "Nettoyer les liaisons MAC",
-            "arp": "Rechercher les IP par ARP...",
+            "arp": "Associer les IP (cache + ARP)...",
             "classify": "Classer les équipements...",
             "settings": "Réglages SNMP...",
             "update_oui": "Mettre à jour la base OUI",
@@ -241,7 +246,7 @@ class MainWindow(QMainWindow):
             "monitor": "Démarrer ou arrêter la surveillance des liaisons.",
             "optimize": "Réorganiser uniquement les nœuds actuellement visibles.",
             "cleanup": "Supprimer les liaisons erronées déduites des tables MAC.",
-            "arp": "Associer des adresses IP aux MAC des terminaux par ARP.",
+            "arp": "Lire les caches IP/MAC, puis analyser le réseau local uniquement si nécessaire.",
             "classify": "Attribuer une catégorie aux équipements non classés.",
             "settings": "Modifier les délais, la concurrence et les réglages SNMP par défaut.",
             "update_oui": "Télécharger la liste IEEE et actualiser la base OUI locale.",
@@ -862,32 +867,31 @@ class MainWindow(QMainWindow):
 
     def scan_arp_ips(self) -> None:
         if self.arp_thread and self.arp_thread.isRunning():
-            self.set_status(tr("Une recherche ARP est déjà en cours..."))
+            self.set_status(tr("Une recherche IP est déjà en cours..."))
             return
         defaults = "\n".join(infer_default_networks(self.topology))
         networks_raw, ok = QInputDialog.getMultiLineText(
             self,
-            tr("Recherche d'adresses IP par ARP"),
-            tr("Réseaux ou IP à analyser, un par ligne :"),
+            tr("Association des adresses IP"),
+            tr("Réseaux locaux à analyser si les caches ne suffisent pas (un par ligne, vide = caches uniquement) :"),
             defaults,
         )
         if not ok:
             return
         networks = [line.strip() for line in networks_raw.replace(",", "\n").splitlines() if line.strip()]
-        if not networks:
-            QMessageBox.information(
-                self,
-                tr("Recherche d'adresses IP par ARP"),
-                tr("Aucun réseau à analyser."),
-            )
-            return
+        target_macs = topology_macs_requiring_ip(self.topology)
         timeout_ms = int(float(self.snmp_settings.get("timeout", 1.5)) * 1000)
         max_workers = int(self.snmp_settings.get("max_concurrency", 16))
-        self.set_status(tr("Recherche ARP sur {count} cible(s)...", count=len(networks)))
+        self.set_status(tr("Lecture des caches IP/MAC locaux..."))
         self.progress.setRange(0, 0)
         self.progress.setVisible(True)
         self.arp_thread = QThread(self)
-        self.arp_worker = ArpScanWorker(networks, timeout_ms=timeout_ms, max_workers=max_workers)
+        self.arp_worker = ArpScanWorker(
+            networks,
+            timeout_ms=timeout_ms,
+            max_workers=max_workers,
+            target_macs=target_macs,
+        )
         self.arp_worker.moveToThread(self.arp_thread)
         self.arp_thread.started.connect(self.arp_worker.run)
         self.arp_worker.finished.connect(self.arp_scan_finished)
@@ -897,21 +901,45 @@ class MainWindow(QMainWindow):
         self.arp_thread.finished.connect(lambda: setattr(self, "arp_thread", None))
         self.arp_thread.start()
 
-    def arp_scan_finished(self, arp_table: dict[str, str], errors: list[str]) -> None:
+    def arp_scan_finished(
+        self,
+        arp_table: dict[str, str],
+        hostnames: dict[str, str],
+        errors: list[str],
+        stats: IpMacDiscoveryStats | None,
+    ) -> None:
         self.progress.setVisible(False)
-        updated = apply_arp_to_topology(self.topology, arp_table)
+        ip_updates, name_updates = apply_ip_mac_to_topology(
+            self.topology,
+            arp_table,
+            hostnames,
+        )
         self.scene.refresh()
         self.refresh_lists()
-        message = tr(
-            "Recherche ARP terminée : {entries} entrée(s), {updated} IP ajoutée(s).",
-            entries=len(arp_table),
-            updated=updated,
-        )
+        if stats is None:
+            message = tr("Association IP interrompue.")
+        else:
+            message = tr(
+                "Association IP terminée : ARP {arp}, cache Advanced IP Scanner {scanner}, IP appliquées {ips}, noms appliqués {names}.",
+                arp=stats.local_arp_entries,
+                scanner=stats.advanced_scanner_entries,
+                ips=ip_updates,
+                names=name_updates,
+            )
+            if stats.active_targets:
+                message += tr(" Scan actif : {count} adresses testées.", count=stats.active_targets)
+            elif stats.unresolved_target_macs:
+                message += tr(
+                    " MAC encore sans IP : {count}. Aucun paquet actif n'a été envoyé.",
+                    count=stats.unresolved_target_macs,
+                )
+            else:
+                message += tr(" Les caches ont suffi : aucun paquet actif envoyé.")
         if errors:
             message += tr(" {count} avertissement(s).", count=len(errors))
             QMessageBox.information(
                 self,
-                tr("Recherche d'adresses IP par ARP"),
+                tr("Association des adresses IP"),
                 message + "\n\n" + "\n".join(errors[:12]),
             )
         self.set_status(message)

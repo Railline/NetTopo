@@ -9,6 +9,7 @@ from lantopo.snmp_discovery import (
     _format_cdp_address,
     build_lldp_links,
     classify_neighbor,
+    decode_snmp_identifier,
     normalize_topology_snmp_text,
     reconcile_discovery_nodes,
 )
@@ -33,6 +34,15 @@ class SnmpHelperTests(unittest.TestCase):
             "Batiment",
         )
 
+    def test_binary_lldp_port_identifier_is_rendered_as_a_mac(self) -> None:
+        raw_identifier = "".join(chr(part) for part in (0xA8, 0x2B, 0xDD, 0xAC, 0xED, 0xCE))
+
+        self.assertEqual(
+            decode_snmp_identifier(raw_identifier),
+            "A8:2B:DD:AC:ED:CE",
+        )
+        self.assertEqual(decode_snmp_identifier("Bât123"), "Bât123")
+
     def test_existing_topology_hex_values_are_cleaned(self) -> None:
         node = Node(
             name="0x426174696d656e742041",
@@ -41,6 +51,9 @@ class SnmpHelperTests(unittest.TestCase):
                     {
                         "remote_name": "0x5377697463682041",
                         "local_port": "0x4769676162697445746865726e65743130",
+                        "remote_port": "".join(
+                            chr(part) for part in (0xA8, 0x2B, 0xDD, 0xCA, 0xA1, 0xE7)
+                        ),
                     }
                 ]
             },
@@ -57,6 +70,10 @@ class SnmpHelperTests(unittest.TestCase):
         self.assertGreaterEqual(changed, 4)
         self.assertEqual(node.name, "Batiment A")
         self.assertEqual(node.metadata["lldp_neighbors"][0]["remote_name"], "Switch A")
+        self.assertEqual(
+            node.metadata["lldp_neighbors"][0]["remote_port"],
+            "A8:2B:DD:CA:A1:E7",
+        )
         self.assertEqual(link.source_port, "GigabitEthernet10")
 
     def test_lldp_classification_does_not_treat_every_name_as_a_switch(self) -> None:

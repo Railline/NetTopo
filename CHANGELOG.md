@@ -3,6 +3,23 @@
 Les changements notables de NetTopo sont documentés dans ce fichier.
 Notable changes to NetTopo are documented in this file.
 
+## [0.2.6] - 2026-08-25
+
+### Français
+
+- conversion des identifiants de port LLDP/CDP binaires en adresses MAC lisibles ;
+- nettoyage automatique des anciens libellés binaires lors de l'ouverture d'une
+  topologie existante ;
+- utilisation de ces MAC pour enrichir et rapprocher les voisins avec la table
+  d'adresses du switch.
+
+### English
+
+- converts binary LLDP/CDP port identifiers into readable MAC addresses;
+- automatically cleans legacy binary labels when an existing topology is opened;
+- uses these MAC addresses to enrich and match neighbors against the switch MAC
+  address table.
+
 ## [0.2.5] - 2026-08-25
 
 ### Français

@@ -22,7 +22,7 @@ from lantopo.i18n import role_label, tr
 from lantopo.link_style import speed_color
 from lantopo.models import Link, Node, Topology
 from lantopo.oui import normalize_mac, vendor_for_mac
-from lantopo.snmp_discovery import decode_snmp_text
+from lantopo.snmp_discovery import decode_snmp_identifier, decode_snmp_text
 
 
 class NodeItem(QGraphicsItem):
@@ -237,8 +237,8 @@ class LinkItem(QGraphicsPathItem):
             self.setPen(QPen(QColor("#e05260"), 3, Qt.DashLine))
         else:
             self.setPen(QPen(QColor(speed_color(self.link.speed)), 3))
-        self.source_label.setPlainText(decode_snmp_text(self.link.source_port))
-        self.target_label.setPlainText(decode_snmp_text(self.link.target_port))
+        self.source_label.setPlainText(decode_snmp_identifier(self.link.source_port))
+        self.target_label.setPlainText(decode_snmp_identifier(self.link.target_port))
         self.speed_label.setPlainText("")
         traffic = str(self.link.metadata.get("traffic", ""))
         if traffic:

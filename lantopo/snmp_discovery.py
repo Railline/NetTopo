@@ -261,14 +261,16 @@ def discover(
             if len(index) < 3:
                 continue
             remote_name = _decode_snmp_text(rem_names.get(index, ""))
-            chassis_id = normalize_mac(rem_chassis_ids.get(index, ""))
+            chassis_id = normalize_mac(decode_snmp_identifier(rem_chassis_ids.get(index, "")))
             local_port_num = (index[-2],)
             local_port = _decode_snmp_text(
                 local_port_descs.get(local_port_num)
                 or local_port_ids.get(local_port_num)
                 or str(index[-2])
             )
-            remote_port = _decode_snmp_text(rem_port_descs.get(index) or rem_ports.get(index) or "")
+            remote_port = decode_snmp_identifier(
+                rem_port_descs.get(index) or rem_ports.get(index) or ""
+            )
             speed = interface_speeds.get(_port_key(local_port), "")
             capabilities = rem_caps.get(index, "")
             device_class = classify_neighbor(remote_name, chassis_id, capabilities, "lldp")
@@ -310,7 +312,7 @@ def discover(
                     "remote_ip": _format_cdp_address(rem_addresses.get(index, "")),
                     "device_class": "network",
                     "local_port": local_port,
-                    "remote_port": _decode_snmp_text(rem_ports.get(index, "")),
+                    "remote_port": decode_snmp_identifier(rem_ports.get(index, "")),
                     "speed": speed,
                 }
             )
@@ -911,6 +913,7 @@ def _find_neighbor_node(nodes_by_alias: dict[str, Node], neighbor: dict[str, obj
         str(neighbor.get("remote_name", "")),
         str(neighbor.get("remote_ip", "")),
         str(neighbor.get("remote_chassis_id", "")),
+        decode_snmp_identifier(str(neighbor.get("remote_port", ""))),
     ]
     for alias in aliases:
         node = nodes_by_alias.get(_normalize_name(alias))
@@ -923,7 +926,7 @@ def _create_unresolved_neighbor(topology: Topology, source: Node, neighbor: dict
     remote_name = _decode_snmp_text(str(neighbor.get("remote_name", "")))
     remote_ip = str(neighbor.get("remote_ip", "")).strip()
     chassis_id = str(neighbor.get("remote_chassis_id", "")).strip()
-    remote_port = _decode_snmp_text(str(neighbor.get("remote_port", "")))
+    remote_port = decode_snmp_identifier(str(neighbor.get("remote_port", "")))
     remote_mac = normalize_mac(chassis_id)
     if not remote_mac or len(remote_mac) != 17:
         remote_mac = normalize_mac(remote_port)
@@ -954,12 +957,12 @@ def _create_unresolved_neighbor(topology: Topology, source: Node, neighbor: dict
 def normalize_topology_snmp_text(topology: Topology) -> int:
     changed = 0
 
-    def update_text(container: object, key: str) -> None:
+    def update_text(container: object, key: str, identifier: bool = False) -> None:
         nonlocal changed
         if not isinstance(container, dict) or key not in container:
             return
         original = str(container.get(key, ""))
-        decoded = decode_snmp_text(original)
+        decoded = decode_snmp_identifier(original) if identifier else decode_snmp_text(original)
         if decoded != original:
             container[key] = decoded
             changed += 1
@@ -971,15 +974,18 @@ def normalize_topology_snmp_text(topology: Topology) -> int:
             if decoded != original:
                 setattr(node, attribute, decoded)
                 changed += 1
-        for key in ("snmp_sys_name", "remote_port", "lldp_remote_port", "lldp_placeholder_key"):
-            update_text(node.metadata, key)
+        update_text(node.metadata, "snmp_sys_name")
+        for key in ("remote_port", "lldp_remote_port", "lldp_placeholder_key"):
+            update_text(node.metadata, key, identifier=True)
         for collection_key in ("lldp_neighbors", "cdp_neighbors"):
             neighbors = node.metadata.get(collection_key, [])
             if not isinstance(neighbors, list):
                 continue
             for neighbor in neighbors:
-                for key in ("remote_name", "local_port", "remote_port"):
+                for key in ("remote_name", "local_port"):
                     update_text(neighbor, key)
+                for key in ("remote_port", "remote_chassis_id"):
+                    update_text(neighbor, key, identifier=True)
         mac = normalize_mac(str(node.metadata.get("mac_address", "")))
         if mac and _is_text_derived_placeholder_mac(node, mac):
             node.metadata.pop("mac_address", None)
@@ -988,7 +994,7 @@ def normalize_topology_snmp_text(topology: Topology) -> int:
     for link in topology.links:
         for attribute in ("source_port", "target_port"):
             original = str(getattr(link, attribute, ""))
-            decoded = decode_snmp_text(original)
+            decoded = decode_snmp_identifier(original)
             if decoded != original:
                 setattr(link, attribute, decoded)
                 changed += 1
@@ -1094,8 +1100,10 @@ def merge_duplicate_nodes(topology: Topology) -> int:
 def _update_neighbor_node(node: Node, neighbor: dict[str, object]) -> None:
     remote_name = decode_snmp_text(str(neighbor.get("remote_name", ""))).strip()
     remote_ip = str(neighbor.get("remote_ip", "")).strip()
-    remote_port = decode_snmp_text(str(neighbor.get("remote_port", ""))).strip()
+    remote_port = decode_snmp_identifier(str(neighbor.get("remote_port", ""))).strip()
     remote_mac = normalize_mac(str(neighbor.get("remote_chassis_id", "")))
+    if not remote_mac:
+        remote_mac = normalize_mac(remote_port)
     if remote_name and (not node.name or node.name.lower().startswith("voisin")):
         node.name = remote_name
     if remote_ip and not node.ip:
@@ -1313,6 +1321,22 @@ def decode_snmp_text(value: str) -> str:
         if decoded == text:
             return text
         text = decoded
+    return text
+
+
+def decode_snmp_identifier(value: str) -> str:
+    """Decode textual or binary LLDP/CDP port and chassis identifiers."""
+    text = decode_snmp_text(value)
+    normalized = normalize_mac(text)
+    if normalized:
+        return normalized
+    if len(text) != 6 or any(ord(character) > 0xFF for character in text):
+        return text
+    raw = bytes(ord(character) for character in text)
+    control_count = sum(value < 0x20 or value == 0x7F for value in raw)
+    non_ascii_count = sum(value > 0x7E for value in raw)
+    if control_count or non_ascii_count >= 2:
+        return ":".join(f"{part:02X}" for part in raw)
     return text
 
 

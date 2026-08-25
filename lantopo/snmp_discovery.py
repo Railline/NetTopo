@@ -76,6 +76,37 @@ def _discovery_target_budget(config: SnmpConfig) -> float:
     return max(60.0, min(7200.0, float(config.target_timeout)))
 
 
+def describe_snmp_error(error: object) -> str:
+    """Return a useful message even when PySNMP exposes an empty error object."""
+    message = str(error).strip()
+    if message:
+        normalized = message.casefold()
+        known_errors = (
+            (
+                "unknown usm user",
+                "Utilisateur SNMPv3 inconnu ou non autorisé.",
+            ),
+            (
+                "wrong snmp pdu digest",
+                "Échec d'authentification SNMPv3 : vérifiez le mot de passe et le protocole d'authentification.",
+            ),
+            (
+                "no snmp response received before timeout",
+                "Aucune réponse SNMP reçue avant le délai d'attente.",
+            ),
+            (
+                "decryption error",
+                "Échec du déchiffrement SNMPv3 : vérifiez le mot de passe et le protocole de confidentialité.",
+            ),
+        )
+        for marker, readable in known_errors:
+            if marker in normalized:
+                return tr(readable)
+        return message
+    error_type = type(error).__name__ or "UnknownError"
+    return tr("Erreur SNMP sans détail ({type}).", type=error_type)
+
+
 def discover(
     config: SnmpConfig,
     progress_callback: Callable[[str], None] | None = None,
@@ -427,10 +458,10 @@ def discover(
             ObjectType(ObjectIdentity(SYS_LOCATION)),
         )
         if error_indication:
-            errors.append(f"{ip}: {error_indication}")
+            errors.append(f"{ip}: {describe_snmp_error(error_indication)}")
             return
         if error_status:
-            errors.append(f"{ip}: {error_status.prettyPrint()}")
+            errors.append(f"{ip}: {describe_snmp_error(error_status.prettyPrint())}")
             return
         if should_cancel():
             return
@@ -565,11 +596,11 @@ def discover(
                                 "{stage} : {error}",
                                 target=target,
                                 stage=partial.metadata.get("snmp_collection_stage", "system"),
-                                error=exc,
+                                error=describe_snmp_error(exc),
                             )
                         )
                     else:
-                        errors.append(f"{target}: {exc}")
+                        errors.append(f"{target}: {describe_snmp_error(exc)}")
                 finally:
                     if progress_callback is not None:
                         progress_callback(target)

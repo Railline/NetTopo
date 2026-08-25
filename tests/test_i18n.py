@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QApplication
 from lantopo.exporters import export_topology_xlsx
 from lantopo.i18n import current_language, device_class_label, role_label, set_language, tr
 from lantopo.models import Link, Node, Topology
-from lantopo.ui.dialogs import DiscoveryDialog, NodeDialog
+from lantopo.ui.dialogs import DiscoveryDialog, NodeDialog, _snmp_security_validation_error
 from lantopo.ui.main_window import MainWindow
 
 
@@ -66,6 +66,30 @@ class InternationalizationTests(unittest.TestCase):
 
         self.assertEqual(dialog.get_config()["target_timeout"], 1500.0)
         dialog.close()
+
+    def test_snmp_v3_security_fields_are_validated_before_discovery(self) -> None:
+        self.assertIn(
+            "utilisateur",
+            _snmp_security_validation_error("v3", "", "", "SHA", "", "AES128", ""),
+        )
+        self.assertIn(
+            "8 caractères",
+            _snmp_security_validation_error(
+                "v3", "", "TSEI", "SHA", "short", "AES128", "long-enough"
+            ),
+        )
+        self.assertEqual(
+            _snmp_security_validation_error(
+                "v3",
+                "",
+                "TSEI",
+                "SHA",
+                "auth-secret",
+                "AES128",
+                "privacy-secret",
+            ),
+            "",
+        )
 
     def test_excel_export_uses_the_selected_language(self) -> None:
         set_language("en", persist=False)

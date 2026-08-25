@@ -3,6 +3,28 @@
 Les changements notables de NetTopo sont documentés dans ce fichier.
 Notable changes to NetTopo are documented in this file.
 
+## [0.2.5] - 2026-08-25
+
+### Français
+
+- validation des champs de sécurité SNMPv3 avant de démarrer une découverte ;
+- ajout d'une option temporaire d'affichage des mots de passe dans les fenêtres
+  de découverte et de réglages afin de repérer les caractères parasites ;
+- remplacement des erreurs SNMP vides ou techniques par des diagnostics lisibles
+  pour l'authentification, le chiffrement et les délais d'attente ;
+- validation de la découverte v3 simultanée de plusieurs switchs dans le worker
+  utilisé par l'interface.
+
+### English
+
+- validates SNMPv3 security fields before starting discovery;
+- adds a temporary password visibility option to the discovery and settings
+  dialogs to help identify unintended characters;
+- replaces empty or technical SNMP errors with readable authentication,
+  encryption, and timeout diagnostics;
+- validates concurrent v3 discovery of multiple switches through the same worker
+  used by the interface.
+
 ## [0.2.4] - 2026-08-25
 
 ### Français

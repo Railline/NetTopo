@@ -6,7 +6,12 @@ import types
 import unittest
 from unittest.mock import patch
 
-from lantopo.snmp_discovery import SnmpConfig, _discovery_target_budget, discover
+from lantopo.snmp_discovery import (
+    SnmpConfig,
+    _discovery_target_budget,
+    describe_snmp_error,
+    discover,
+)
 
 
 class _Value:
@@ -15,6 +20,11 @@ class _Value:
 
     def prettyPrint(self) -> str:
         return self.value
+
+
+class _BlankSnmpError:
+    def __str__(self) -> str:
+        return ""
 
 
 class _TransportTarget:
@@ -42,6 +52,15 @@ class SnmpDiscoveryRuntimeTests(unittest.TestCase):
         self.assertEqual(_discovery_target_budget(SnmpConfig([], target_timeout=30.0)), 60.0)
         self.assertEqual(_discovery_target_budget(SnmpConfig([], target_timeout=900.0)), 900.0)
         self.assertEqual(_discovery_target_budget(SnmpConfig([], target_timeout=9000.0)), 7200.0)
+
+    def test_blank_snmp_error_always_has_a_readable_fallback(self) -> None:
+        self.assertEqual(
+            describe_snmp_error(_BlankSnmpError()),
+            "Erreur SNMP sans détail (_BlankSnmpError).",
+        )
+
+    def test_common_v3_authentication_error_is_actionable(self) -> None:
+        self.assertIn("mot de passe", describe_snmp_error("Wrong SNMP PDU digest"))
 
     def test_v3_system_data_survives_an_extended_collection_timeout(self) -> None:
         fake = self._fake_pysnmp_module()

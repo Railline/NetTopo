@@ -6,6 +6,7 @@ from urllib.parse import urlparse
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QComboBox,
+    QCheckBox,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
@@ -44,6 +45,34 @@ def _localize_dialog_buttons(buttons: QDialogButtonBox) -> None:
         button = buttons.button(standard_button)
         if button is not None:
             button.setText(tr(label))
+
+
+def _snmp_security_validation_error(
+    version: str,
+    community: str,
+    username: str,
+    auth_protocol: str,
+    auth_key: str,
+    privacy_protocol: str,
+    privacy_key: str,
+) -> str:
+    if version != "v3":
+        return "" if community else tr("La communauté SNMPv2c est obligatoire.")
+    if not username:
+        return tr("Le nom d'utilisateur SNMPv3 est obligatoire.")
+    auth_enabled = auth_protocol.upper() != "NONE"
+    privacy_enabled = privacy_protocol.upper() != "NONE"
+    if auth_enabled and len(auth_key) < 8:
+        return tr(
+            "Le mot de passe d'authentification SNMPv3 doit contenir au moins 8 caractères."
+        )
+    if privacy_enabled and not auth_enabled:
+        return tr("La confidentialité SNMPv3 nécessite un protocole d'authentification.")
+    if privacy_enabled and len(privacy_key) < 8:
+        return tr(
+            "Le mot de passe de confidentialité SNMPv3 doit contenir au moins 8 caractères."
+        )
+    return ""
 
 
 class NodeDialog(QDialog):
@@ -226,6 +255,8 @@ class DiscoveryDialog(QDialog):
         self.auth_key.setEchoMode(QLineEdit.Password)
         self.privacy_key = QLineEdit(str(settings.get("privacy_key", "")))
         self.privacy_key.setEchoMode(QLineEdit.Password)
+        self.show_passwords = QCheckBox(tr("Afficher les mots de passe"))
+        self.show_passwords.toggled.connect(self._update_password_visibility)
         self.auth_protocol = QComboBox()
         self.auth_protocol.addItems(["SHA", "SHA256", "SHA384", "SHA512", "SHA224", "MD5", "None"])
         self.auth_protocol.setCurrentText(str(settings.get("auth_protocol", "SHA")))
@@ -250,12 +281,13 @@ class DiscoveryDialog(QDialog):
         self.form.addRow(tr("Mot de passe d'authentification v3"), self.auth_key)
         self.form.addRow(tr("Protocole de confidentialité v3"), self.privacy_protocol)
         self.form.addRow(tr("Mot de passe de confidentialité v3"), self.privacy_key)
+        self.form.addRow("", self.show_passwords)
         self.form.addRow(tr("Délai d'attente (s)"), self.timeout)
         self.form.addRow(tr("Durée maximale par switch (min)"), self.target_timeout)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         _localize_dialog_buttons(buttons)
-        buttons.accepted.connect(self.accept)
+        buttons.accepted.connect(self.validate)
         buttons.rejected.connect(self.reject)
 
         layout = QVBoxLayout(self)
@@ -280,8 +312,45 @@ class DiscoveryDialog(QDialog):
             self.auth_key,
             self.privacy_protocol,
             self.privacy_key,
+            self.show_passwords,
         ):
             self._set_form_field_visible(field, is_v3)
+
+    def _update_password_visibility(self, visible: bool) -> None:
+        mode = QLineEdit.Normal if visible else QLineEdit.Password
+        self.auth_key.setEchoMode(mode)
+        self.privacy_key.setEchoMode(mode)
+
+    def validate(self) -> None:
+        try:
+            targets = expand_targets(self.targets.toPlainText())
+        except ValueError as error:
+            QMessageBox.warning(
+                self,
+                tr("Configuration SNMP invalide"),
+                tr("Cible SNMP invalide : {error}", error=error),
+            )
+            return
+        if not targets:
+            QMessageBox.warning(
+                self,
+                tr("Configuration SNMP invalide"),
+                tr("Ajoutez au moins une cible SNMP valide."),
+            )
+            return
+        error = _snmp_security_validation_error(
+            self.version.currentText(),
+            self.community.text().strip(),
+            self.username.text().strip(),
+            self.auth_protocol.currentText(),
+            self.auth_key.text(),
+            self.privacy_protocol.currentText(),
+            self.privacy_key.text(),
+        )
+        if error:
+            QMessageBox.warning(self, tr("Configuration SNMP invalide"), error)
+            return
+        self.accept()
 
     def get_config(self) -> dict[str, object]:
         return {
@@ -505,6 +574,8 @@ class SettingsDialog(QDialog):
         self.auth_key.setEchoMode(QLineEdit.Password)
         self.privacy_key = QLineEdit(str(settings.get("privacy_key", "")))
         self.privacy_key.setEchoMode(QLineEdit.Password)
+        self.show_passwords = QCheckBox(tr("Afficher les mots de passe"))
+        self.show_passwords.toggled.connect(self._update_password_visibility)
         self.auth_protocol = QComboBox()
         self.auth_protocol.addItems(["SHA", "SHA256", "SHA384", "SHA512", "SHA224", "MD5", "None"])
         self.auth_protocol.setCurrentText(str(settings.get("auth_protocol", "SHA")))
@@ -530,13 +601,14 @@ class SettingsDialog(QDialog):
         self.form.addRow(tr("Mot de passe d'authentification v3"), self.auth_key)
         self.form.addRow(tr("Protocole de confidentialité v3"), self.privacy_protocol)
         self.form.addRow(tr("Mot de passe de confidentialité v3"), self.privacy_key)
+        self.form.addRow("", self.show_passwords)
         self.form.addRow(tr("Délai d'attente (s)"), self.timeout)
         self.form.addRow(tr("Nombre maximal de tâches simultanées"), self.threads)
         self.form.addRow(tr("Intervalle de surveillance (s)"), self.monitor_interval)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         _localize_dialog_buttons(buttons)
-        buttons.accepted.connect(self.accept)
+        buttons.accepted.connect(self.validate)
         buttons.rejected.connect(self.reject)
 
         layout = QVBoxLayout(self)
@@ -561,8 +633,29 @@ class SettingsDialog(QDialog):
             self.auth_key,
             self.privacy_protocol,
             self.privacy_key,
+            self.show_passwords,
         ):
             self._set_form_field_visible(field, is_v3)
+
+    def _update_password_visibility(self, visible: bool) -> None:
+        mode = QLineEdit.Normal if visible else QLineEdit.Password
+        self.auth_key.setEchoMode(mode)
+        self.privacy_key.setEchoMode(mode)
+
+    def validate(self) -> None:
+        error = _snmp_security_validation_error(
+            self.version.currentText(),
+            self.community.text().strip(),
+            self.username.text().strip(),
+            self.auth_protocol.currentText(),
+            self.auth_key.text(),
+            self.privacy_protocol.currentText(),
+            self.privacy_key.text(),
+        )
+        if error:
+            QMessageBox.warning(self, tr("Configuration SNMP invalide"), error)
+            return
+        self.accept()
 
     def get_settings(self) -> dict[str, object]:
         return {

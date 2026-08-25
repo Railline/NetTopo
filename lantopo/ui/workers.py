@@ -12,7 +12,7 @@ from lantopo.i18n import tr
 from lantopo.models import Node, Topology
 from lantopo.monitoring import CounterSample, poll_link_counters, rates_from_samples
 from lantopo.oui import IEEE_OUI_URL, update_local_oui_database
-from lantopo.snmp_discovery import SnmpConfig, discover
+from lantopo.snmp_discovery import SnmpConfig, describe_snmp_error, discover
 
 
 class DiscoveryWorker(QObject):
@@ -181,4 +181,10 @@ def _safe_discover(
         )
     except Exception as exc:
         targets = ", ".join(config.targets[:3]) or tr("profil sans cible")
-        return [], [tr("Découverte interrompue ({targets}) : {error}", targets=targets, error=exc)]
+        return [], [
+            tr(
+                "Découverte interrompue ({targets}) : {error}",
+                targets=targets,
+                error=describe_snmp_error(exc),
+            )
+        ]

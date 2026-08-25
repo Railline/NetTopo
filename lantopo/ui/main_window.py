@@ -564,6 +564,7 @@ class MainWindow(QMainWindow):
         }
         for index, node in enumerate(nodes):
             discovered_mac = node_mac_address(node).upper()
+            collection_complete = bool(node.metadata.get("snmp_collection_complete", True))
             existing = (
                 existing_by_ip.get(node.ip)
                 or existing_by_mac.get(discovered_mac, None)
@@ -577,13 +578,15 @@ class MainWindow(QMainWindow):
                 existing.ip = node.ip or existing.ip
                 existing.metadata.update(node.metadata)
                 existing.metadata.pop("source", None)
-                refreshed_ids.add(existing.id)
+                if collection_complete:
+                    refreshed_ids.add(existing.id)
                 updated += 1
                 continue
             node.x = 160 + (index % 5) * 210
             node.y = 160 + (index // 5) * 170
             self.topology.nodes.append(node)
-            refreshed_ids.add(node.id)
+            if collection_complete:
+                refreshed_ids.add(node.id)
             added += 1
         normalize_topology_snmp_text(self.topology)
         lldp_neighbor_count = sum(
@@ -1335,6 +1338,7 @@ class MainWindow(QMainWindow):
                 "auth_protocol": self.snmp_settings.get("auth_protocol", merged["auth_protocol"]),
                 "privacy_protocol": self.snmp_settings.get("privacy_protocol", merged["privacy_protocol"]),
                 "timeout": self.snmp_settings.get("timeout", merged["timeout"]),
+                "target_timeout": self.snmp_settings.get("target_timeout", merged["target_timeout"]),
                 "max_concurrency": self.snmp_settings.get("max_concurrency", merged["max_concurrency"]),
             })
             merged.update({key: value for key, value in profile.items() if key in merged})
@@ -1358,6 +1362,7 @@ class MainWindow(QMainWindow):
             auth_protocol=str(profile.get("auth_protocol", "SHA")),
             privacy_protocol=str(profile.get("privacy_protocol", "AES128")),
             timeout=float(profile.get("timeout", 1.5)),
+            target_timeout=float(profile.get("target_timeout", 900.0)),
             max_concurrency=int(profile.get("max_concurrency", 16)),
         )
 
@@ -1371,6 +1376,7 @@ class MainWindow(QMainWindow):
             "auth_protocol": "SHA",
             "privacy_protocol": "AES128",
             "timeout": 1.5,
+            "target_timeout": 900.0,
             "max_concurrency": 16,
             "monitor_interval": 5,
         }
@@ -1395,6 +1401,7 @@ class MainWindow(QMainWindow):
         config.auth_protocol = str(self.snmp_settings.get("auth_protocol", config.auth_protocol))
         config.privacy_protocol = str(self.snmp_settings.get("privacy_protocol", config.privacy_protocol))
         config.timeout = float(self.snmp_settings.get("timeout", config.timeout))
+        config.target_timeout = float(self.snmp_settings.get("target_timeout", config.target_timeout))
         config.max_concurrency = int(self.snmp_settings.get("max_concurrency", config.max_concurrency))
 
     def update_settings_from_config(self, config: SnmpConfig) -> None:
@@ -1407,6 +1414,7 @@ class MainWindow(QMainWindow):
             "auth_protocol": config.auth_protocol,
             "privacy_protocol": config.privacy_protocol,
             "timeout": config.timeout,
+            "target_timeout": config.target_timeout,
             "max_concurrency": config.max_concurrency,
         })
         self.store_topology_settings()

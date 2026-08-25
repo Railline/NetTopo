@@ -13,7 +13,7 @@ from PySide6.QtWidgets import QApplication
 from lantopo.exporters import export_topology_xlsx
 from lantopo.i18n import current_language, device_class_label, role_label, set_language, tr
 from lantopo.models import Link, Node, Topology
-from lantopo.ui.dialogs import NodeDialog
+from lantopo.ui.dialogs import DiscoveryDialog, NodeDialog
 from lantopo.ui.main_window import MainWindow
 
 
@@ -57,6 +57,15 @@ class InternationalizationTests(unittest.TestCase):
         self.assertEqual(window.actions["arp"].text(), "Match IP addresses (cache + ARP)...")
         self.assertEqual(window.show_unknown.text(), "Unclassified")
         window.close()
+
+    def test_discovery_duration_is_configured_in_minutes(self) -> None:
+        dialog = DiscoveryDialog(settings={"target_timeout": 1200.0})
+        self.assertEqual(dialog.target_timeout.value(), 20)
+
+        dialog.target_timeout.setValue(25)
+
+        self.assertEqual(dialog.get_config()["target_timeout"], 1500.0)
+        dialog.close()
 
     def test_excel_export_uses_the_selected_language(self) -> None:
         set_language("en", persist=False)

@@ -233,6 +233,13 @@ class DiscoveryDialog(QDialog):
         self.privacy_protocol.addItems(["AES128", "AES192", "AES256", "DES", "3DES", "None"])
         self.privacy_protocol.setCurrentText(str(settings.get("privacy_protocol", "AES128")))
         self.timeout = QLineEdit(str(settings.get("timeout", 1.5)))
+        self.target_timeout = QSpinBox()
+        self.target_timeout.setRange(1, 120)
+        target_timeout_minutes = round(float(settings.get("target_timeout", 900.0)) / 60.0)
+        self.target_timeout.setValue(max(1, target_timeout_minutes))
+        self.target_timeout.setToolTip(
+            tr("Durée maximale accordée à la collecte complète d'un switch lent.")
+        )
 
         self.form = QFormLayout()
         self.form.addRow(QLabel(tr("Cibles")), self.targets)
@@ -244,6 +251,7 @@ class DiscoveryDialog(QDialog):
         self.form.addRow(tr("Protocole de confidentialité v3"), self.privacy_protocol)
         self.form.addRow(tr("Mot de passe de confidentialité v3"), self.privacy_key)
         self.form.addRow(tr("Délai d'attente (s)"), self.timeout)
+        self.form.addRow(tr("Durée maximale par switch (min)"), self.target_timeout)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         _localize_dialog_buttons(buttons)
@@ -286,6 +294,7 @@ class DiscoveryDialog(QDialog):
             "auth_protocol": self.auth_protocol.currentText(),
             "privacy_protocol": self.privacy_protocol.currentText(),
             "timeout": float(self.timeout.text().strip() or "1.5"),
+            "target_timeout": float(self.target_timeout.value() * 60),
         }
 
 

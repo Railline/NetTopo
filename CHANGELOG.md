@@ -3,6 +3,35 @@
 Les changements notables de NetTopo sont documentés dans ce fichier.
 Notable changes to NetTopo are documented in this file.
 
+## [0.2.3] - 2026-08-25
+
+### Français
+
+- fiabilisation de la découverte SNMPv3 `authPriv` SHA/AES-128 sur les switchs
+  dont les tables LLDP, MAC ou ARP demandent une collecte longue ;
+- conservation du nom, du modèle, de la MAC et des données déjà reçues lorsqu'une
+  cible dépasse le délai global ;
+- collecte prioritaire de l'identité, des interfaces et des voisins avant la table
+  MAC, avec une relance SNMP en cas de perte ponctuelle ;
+- durée maximale par switch réglable de 1 à 120 minutes dans la fenêtre de
+  découverte, avec 15 minutes par défaut ;
+- protection des liaisons existantes contre les faux déplacements ou suppressions
+  lorsqu'un refresh SNMP n'est que partiel ;
+- décodage immédiat des valeurs système SNMP fournies sous forme hexadécimale.
+
+### English
+
+- improved SHA/AES-128 SNMPv3 `authPriv` discovery on switches whose LLDP, MAC,
+  or ARP tables take longer to collect;
+- retains the name, model, MAC address, and previously received data when a target
+  exceeds the overall timeout;
+- prioritizes identity, interface, and neighbor collection before the MAC table,
+  with one SNMP retry for transient packet loss;
+- per-switch maximum duration configurable from 1 to 120 minutes in the discovery
+  dialog, with a 15-minute default;
+- protects existing links from false moves or removals after a partial SNMP refresh;
+- immediately decodes system values returned as hexadecimal SNMP text.
+
 ## [0.2.2] - 2026-08-06
 
 ### Français

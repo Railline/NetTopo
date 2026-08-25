@@ -53,6 +53,7 @@ class SnmpConfig:
     auth_protocol: str = "SHA"
     privacy_protocol: str = "AES128"
     timeout: float = 1.5
+    target_timeout: float = 900.0
     max_concurrency: int = 16
 
     def profile(self) -> dict[str, object]:
@@ -65,8 +66,14 @@ class SnmpConfig:
             "auth_protocol": self.auth_protocol,
             "privacy_protocol": self.privacy_protocol,
             "timeout": self.timeout,
+            "target_timeout": self.target_timeout,
             "max_concurrency": self.max_concurrency,
         }
+
+
+def _discovery_target_budget(config: SnmpConfig) -> float:
+    """Bound a full target scan without penalizing switches with large tables."""
+    return max(60.0, min(7200.0, float(config.target_timeout)))
 
 
 def discover(
@@ -407,7 +414,7 @@ def discover(
         transport = await UdpTransportTarget.create(
             (ip, 161),
             timeout=config.timeout,
-            retries=0,
+            retries=1,
         )
         engine = SnmpEngine()
         error_indication, error_status, _error_index, var_binds = await get_cmd(
@@ -428,16 +435,76 @@ def discover(
         if should_cancel():
             return
 
-        values = [value.prettyPrint() for _, value in var_binds]
+        values = [_decode_snmp_text(value.prettyPrint()) for _, value in var_binds]
         name = values[0] if values and values[0] else ip
         descr = values[1] if len(values) > 1 else ""
         location = values[2] if len(values) > 2 else ""
-        lldp_neighbors = await query_lldp_neighbors(engine, auth, transport)
-        cdp_neighbors = await query_cdp_neighbors(engine, auth, transport)
-        mac_table = await query_mac_table(engine, auth, transport)
-        arp_table = await query_arp_table(engine, auth, transport)
-        port_index_map = await query_port_index_map(engine, auth, transport)
+        metadata: dict[str, object] = {
+            "device_class": "network",
+            "snmp_sys_name": name,
+            "snmp_profile": config.profile(),
+            "snmp_collection_complete": False,
+            "snmp_collection_stage": "system",
+        }
+        node = Node(
+            name=name,
+            ip=ip,
+            model=descr[:120],
+            location=location,
+            role="access",
+            metadata=metadata,
+        )
+        nodes.append(node)
+
+        device_mac = await query_device_mac(engine, auth, transport)
+        metadata.update(
+            {
+                "mac_address": device_mac,
+                "oui_vendor": vendor_for_mac(device_mac) if device_mac else "",
+                "snmp_collection_stage": "identity",
+            }
+        )
+        if should_cancel():
+            return
+
         interface_speeds = await query_interface_speeds(engine, auth, transport)
+        port_index_map = await query_port_index_map(engine, auth, transport)
+        metadata.update(
+            {
+                "port_index_map": port_index_map,
+                "interface_speeds": interface_speeds,
+                "snmp_collection_stage": "interfaces",
+            }
+        )
+        if should_cancel():
+            return
+
+        lldp_neighbors = await query_lldp_neighbors(engine, auth, transport)
+        metadata.update(
+            {
+                "lldp_neighbors": lldp_neighbors,
+                "lldp_neighbor_count": len(lldp_neighbors),
+                "snmp_collection_stage": "lldp",
+            }
+        )
+        if should_cancel():
+            return
+        cdp_neighbors = await query_cdp_neighbors(engine, auth, transport)
+        metadata.update(
+            {
+                "cdp_neighbors": cdp_neighbors,
+                "cdp_neighbor_count": len(cdp_neighbors),
+                "snmp_collection_stage": "neighbors",
+            }
+        )
+        if should_cancel():
+            return
+
+        arp_table = await query_arp_table(engine, auth, transport)
+        metadata.update({"arp_table": arp_table, "snmp_collection_stage": "arp"})
+        if should_cancel():
+            return
+        mac_table = await query_mac_table(engine, auth, transport)
         for row in mac_table:
             mac = str(row.get("mac", "")).upper()
             if mac in arp_table:
@@ -449,31 +516,13 @@ def discover(
                 neighbor["remote_ip"] = arp_table[mac]
             local_port = str(neighbor.get("local_port", ""))
             neighbor["local_if_index"] = port_index_map.get(_port_key(local_port), "")
-        device_mac = await query_device_mac(engine, auth, transport)
-        nodes.append(
-            Node(
-                name=name,
-                ip=ip,
-                model=descr[:120],
-                location=location,
-                role="access",
-                metadata={
-                    "device_class": "network",
-                    "mac_address": device_mac,
-                    "oui_vendor": vendor_for_mac(device_mac) if device_mac else "",
-                    "snmp_sys_name": name,
-                    "lldp_neighbors": lldp_neighbors,
-                    "lldp_neighbor_count": len(lldp_neighbors),
-                    "cdp_neighbors": cdp_neighbors,
-                    "cdp_neighbor_count": len(cdp_neighbors),
-                    "mac_table": mac_table,
-                    "mac_table_count": len(mac_table),
-                    "arp_table": arp_table,
-                    "port_index_map": port_index_map,
-                    "interface_speeds": interface_speeds,
-                    "snmp_profile": config.profile(),
-                },
-            )
+        metadata.update(
+            {
+                "mac_table": mac_table,
+                "mac_table_count": len(mac_table),
+                "snmp_collection_complete": True,
+                "snmp_collection_stage": "complete",
+            }
         )
 
     async def run_all() -> None:
@@ -484,19 +533,43 @@ def discover(
                 if should_cancel():
                     return
                 try:
-                    target_budget = max(15.0, min(60.0, float(config.timeout) * 20.0))
+                    target_budget = _discovery_target_budget(config)
                     async with asyncio.timeout(target_budget):
                         await query_target(target)
                 except TimeoutError:
-                    errors.append(
-                        tr(
-                            "{target} : délai global de découverte dépassé ({seconds:.0f} s)",
-                            target=target,
-                            seconds=target_budget,
+                    partial = next((node for node in nodes if node.ip == target), None)
+                    if partial is not None:
+                        errors.append(
+                            tr(
+                                "{target} : collecte SNMP partielle après {seconds:.0f} s "
+                                "(étape : {stage})",
+                                target=target,
+                                seconds=target_budget,
+                                stage=partial.metadata.get("snmp_collection_stage", "system"),
+                            )
                         )
-                    )
+                    else:
+                        errors.append(
+                            tr(
+                                "{target} : délai global de découverte dépassé ({seconds:.0f} s)",
+                                target=target,
+                                seconds=target_budget,
+                            )
+                        )
                 except Exception as exc:
-                    errors.append(f"{target}: {exc}")
+                    partial = next((node for node in nodes if node.ip == target), None)
+                    if partial is not None:
+                        errors.append(
+                            tr(
+                                "{target} : collecte SNMP partielle interrompue à l'étape "
+                                "{stage} : {error}",
+                                target=target,
+                                stage=partial.metadata.get("snmp_collection_stage", "system"),
+                                error=exc,
+                            )
+                        )
+                    else:
+                        errors.append(f"{target}: {exc}")
                 finally:
                     if progress_callback is not None:
                         progress_callback(target)

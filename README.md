@@ -30,6 +30,7 @@ l'utilisateur pour corriger et organiser la topologie.
 
 - découverte SNMP v2c et v3 sur une adresse, une plage ou une liste d'adresses ;
 - prise en charge de plusieurs profils SNMP dans une même topologie ;
+- durée maximale de collecte configurable par switch pour les équipements lents ;
 - détection des liaisons réseau par LLDP/CDP et des terminaux par table MAC ;
 - enrichissement IP par ARP et identification hors ligne des constructeurs OUI ;
 - canvas interactif avec déplacement, redimensionnement et alignement des nœuds ;
@@ -114,6 +115,7 @@ and ARP enrichment while keeping the topology fully editable by the user.
 
 - SNMP v2c and v3 discovery for a single address, range, or address list;
 - multiple SNMP profiles within the same topology;
+- configurable per-switch collection duration for slow devices;
 - network link discovery through LLDP/CDP and endpoint discovery through MAC tables;
 - ARP-based IP enrichment and offline OUI vendor identification;
 - interactive canvas with movable, resizable, and alignable nodes;

@@ -33,6 +33,7 @@ from lantopo.arp_discovery import (
 from lantopo.assets import ensure_asset_dirs
 from lantopo.branding import APP_NAME, app_logo_path
 from lantopo.credentials import CredentialLoadReport, CredentialProtectionError
+from lantopo.diagnostics import log_exception
 from lantopo.exporters import export_scene_png, export_scene_svg, export_topology_xlsx
 from lantopo.i18n import current_language, set_language, tr
 from lantopo.layout import auto_layout
@@ -544,7 +545,23 @@ class MainWindow(QMainWindow):
     def discovery_finished(self, nodes: list[Node], errors: list[str]) -> None:
         self.progress.setVisible(False)
         self.progress.resetFormat()
-        self.perform_discovery_results(nodes, errors, self.discovery_do_layout)
+        try:
+            self.perform_discovery_results(nodes, errors, self.discovery_do_layout)
+        except Exception as exception:
+            log_path = log_exception("SNMP discovery result integration", exception)
+            self.scene.refresh()
+            self.refresh_lists()
+            self.set_status(tr("Erreur pendant l'intégration des résultats SNMP"))
+            QMessageBox.critical(
+                self,
+                tr("Erreur de découverte SNMP"),
+                tr(
+                    "Les données reçues n'ont pas toutes pu être intégrées.\n\n"
+                    "{error}\n\nJournal : {path}",
+                    error=exception,
+                    path=log_path,
+                ),
+            )
 
     def perform_discovery_results(self, nodes: list[Node], errors: list[str], do_layout: bool) -> None:
         added = 0

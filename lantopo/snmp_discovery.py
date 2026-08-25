@@ -603,6 +603,8 @@ def build_lldp_links(topology: Topology, create_unresolved_neighbors: bool = Tru
             target = _find_neighbor_node(nodes_by_alias, neighbor)
             if not target and create_unresolved_neighbors:
                 target = _create_unresolved_neighbor(topology, source, neighbor)
+                if target is None:
+                    continue
                 for alias in _node_aliases(target):
                     nodes_by_alias[alias] = target
             elif target:

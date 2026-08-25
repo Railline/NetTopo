@@ -5,11 +5,13 @@ from PySide6.QtWidgets import QApplication
 
 from lantopo.assets import ensure_asset_dirs
 from lantopo.branding import APP_NAME, ORG_NAME, app_logo_path
+from lantopo.diagnostics import install_exception_logging
 from lantopo.i18n import load_language
 from lantopo.ui.main_window import MainWindow
 
 
 def main() -> int:
+    install_exception_logging()
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setOrganizationName(ORG_NAME)

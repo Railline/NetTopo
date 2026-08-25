@@ -3,6 +3,26 @@
 Les changements notables de NetTopo sont documentés dans ce fichier.
 Notable changes to NetTopo are documented in this file.
 
+## [0.2.4] - 2026-08-25
+
+### Français
+
+- correction de l'intégration SNMP qui pouvait interrompre l'affichage complet de
+  la topologie lorsqu'un switch renvoyait une entrée voisine LLDP/CDP vide ;
+- conservation et affichage des données déjà intégrées si une autre réponse SNMP
+  atypique provoque une erreur ;
+- ajout d'un journal de diagnostic dans `%APPDATA%\NetTopo\nettopo.log` pour
+  identifier précisément les erreurs non prévues.
+
+### English
+
+- fixed SNMP result integration that could stop the complete topology from being
+  displayed when a switch returned an empty LLDP/CDP neighbor record;
+- retains and displays data already integrated if another unusual SNMP response
+  triggers an error;
+- added a diagnostic log at `%APPDATA%\NetTopo\nettopo.log` to identify unexpected
+  errors precisely.
+
 ## [0.2.3] - 2026-08-25
 
 ### Français

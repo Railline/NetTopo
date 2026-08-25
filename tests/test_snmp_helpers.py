@@ -7,6 +7,7 @@ from lantopo.models import Link, Node, Topology
 from lantopo.snmp_discovery import (
     _decode_snmp_text,
     _format_cdp_address,
+    build_lldp_links,
     classify_neighbor,
     normalize_topology_snmp_text,
     reconcile_discovery_nodes,
@@ -185,6 +186,30 @@ class SnmpHelperTests(unittest.TestCase):
 
         self.assertEqual(manual.metadata["device_class"], "network")
         self.assertEqual(manual.role, "access")
+
+    def test_empty_neighbor_record_is_ignored_when_building_links(self) -> None:
+        source = Node(
+            id="source",
+            name="Switch source",
+            metadata={
+                "device_class": "network",
+                "lldp_neighbors": [
+                    {
+                        "protocol": "lldp",
+                        "remote_name": "",
+                        "remote_ip": "",
+                        "remote_chassis_id": "",
+                        "remote_port": "",
+                    }
+                ],
+            },
+        )
+        topology = Topology(nodes=[source])
+
+        links = build_lldp_links(topology)
+
+        self.assertEqual(links, [])
+        self.assertEqual(topology.nodes, [source])
 
 
 if __name__ == "__main__":

@@ -15,11 +15,13 @@ from tempfile import gettempdir
 from threading import Lock
 
 from lantopo.i18n import tr
-from lantopo.models import Node, Topology
+from lantopo.models import Node, Topology, node_ip_addresses
 from lantopo.oui import normalize_mac
 
 MAX_ARP_TARGETS = 4096
 MAX_ADVANCED_SCANNER_CACHE_BYTES = 64 * 1024 * 1024
+IpAddressValue = str | list[str] | tuple[str, ...] | set[str]
+IpAddressTable = dict[str, list[str]]
 
 
 @dataclass(frozen=True)
@@ -58,7 +60,7 @@ def discover_ip_mac(
     target_macs: set[str] | None = None,
     local_networks: list[str] | None = None,
     progress_callback: Callable[[str, int, int], None] | None = None,
-) -> tuple[dict[str, str], dict[str, str], list[str], IpMacDiscoveryStats]:
+) -> tuple[IpAddressTable, dict[str, str], list[str], IpMacDiscoveryStats]:
     errors: list[str] = []
 
     def report(phase: str, completed: int = 0, total: int = 0) -> None:
@@ -73,8 +75,9 @@ def discover_ip_mac(
     scanner_cache, scanner_names, scanner_errors = read_advanced_ip_scanner_cache()
     errors.extend(arp_errors)
     errors.extend(scanner_errors)
-    merged = dict(scanner_cache)
-    merged.update(local_arp)
+    local_arp = _canonical_address_table(local_arp)
+    scanner_cache = _canonical_address_table(scanner_cache)
+    merged = _merge_address_tables(local_arp, scanner_cache)
 
     normalized_targets = _normalize_target_macs(target_macs)
     needs_active_scan = target_macs is None or bool(normalized_targets - merged.keys())
@@ -118,8 +121,8 @@ def discover_ip_mac(
             if not (cancelled and cancelled()):
                 refreshed_arp, refresh_errors = read_arp_cache()
                 errors.extend(refresh_errors)
-                local_arp.update(refreshed_arp)
-                merged.update(refreshed_arp)
+                local_arp = _merge_address_tables(refreshed_arp, local_arp)
+                merged = _merge_address_tables(local_arp, scanner_cache)
 
     report("finalizing")
     stats = IpMacDiscoveryStats(
@@ -139,7 +142,7 @@ def scan_arp(
     max_workers: int = 64,
     cancelled: Callable[[], bool] | None = None,
     target_macs: set[str] | None = None,
-) -> tuple[dict[str, str], list[str]]:
+) -> tuple[IpAddressTable, list[str]]:
     table, _names, errors, _stats = discover_ip_mac(
         networks,
         timeout_ms,
@@ -150,7 +153,7 @@ def scan_arp(
     return table, errors
 
 
-def read_arp_cache() -> tuple[dict[str, str], list[str]]:
+def read_arp_cache() -> tuple[IpAddressTable, list[str]]:
     try:
         result = subprocess.run(
             ["arp", "-a"],
@@ -166,8 +169,8 @@ def read_arp_cache() -> tuple[dict[str, str], list[str]]:
     return parse_arp_output(text), []
 
 
-def parse_arp_output(text: str) -> dict[str, str]:
-    table: dict[str, str] = {}
+def parse_arp_output(text: str) -> IpAddressTable:
+    table: IpAddressTable = {}
     for line in text.splitlines():
         match = re.search(
             r"(\d{1,3}(?:\.\d{1,3}){3})\s+([0-9a-fA-F]{2}(?:[:-][0-9a-fA-F]{2}){5})",
@@ -179,7 +182,7 @@ def parse_arp_output(text: str) -> dict[str, str]:
         mac = normalize_mac(match.group(2)).upper()
         if not mac or mac in {"FF:FF:FF:FF:FF:FF", "00:00:00:00:00:00"}:
             continue
-        table[mac] = ip
+        _append_address(table, mac, ip)
     return table
 
 
@@ -209,8 +212,8 @@ def advanced_ip_scanner_cache_paths() -> list[Path]:
 
 def read_advanced_ip_scanner_cache(
     paths: list[Path] | None = None,
-) -> tuple[dict[str, str], dict[str, str], list[str]]:
-    address_candidates: dict[str, set[str]] = {}
+) -> tuple[IpAddressTable, dict[str, str], list[str]]:
+    address_candidates: IpAddressTable = {}
     name_candidates: dict[str, set[str]] = {}
     errors: list[str] = []
     for path in paths if paths is not None else advanced_ip_scanner_cache_paths():
@@ -228,32 +231,23 @@ def read_advanced_ip_scanner_cache(
             )
             continue
         for record in records:
-            address_candidates.setdefault(record.mac, set()).add(record.ip)
+            _append_address(address_candidates, record.mac, record.ip)
             if record.name:
                 name_candidates.setdefault(record.mac, set()).add(record.name)
 
-    addresses = {
-        mac: next(iter(values))
-        for mac, values in address_candidates.items()
-        if len(values) == 1
-    }
     names = {
         mac: next(iter(values))
         for mac, values in name_candidates.items()
         if len(values) == 1
     }
-    return addresses, names, errors
+    return address_candidates, names, errors
 
 
-def parse_advanced_ip_scanner_cache(data: bytes) -> dict[str, str]:
-    candidates: dict[str, set[str]] = {}
+def parse_advanced_ip_scanner_cache(data: bytes) -> IpAddressTable:
+    candidates: IpAddressTable = {}
     for record in parse_advanced_ip_scanner_records(data):
-        candidates.setdefault(record.mac, set()).add(record.ip)
-    return {
-        mac: next(iter(addresses))
-        for mac, addresses in candidates.items()
-        if len(addresses) == 1
-    }
+        _append_address(candidates, record.mac, record.ip)
+    return candidates
 
 
 def parse_advanced_ip_scanner_records(data: bytes) -> list[AdvancedIpScannerRecord]:
@@ -337,7 +331,7 @@ def parse_advanced_ip_scanner_records(data: bytes) -> list[AdvancedIpScannerReco
 
 def apply_ip_mac_to_topology(
     topology: Topology,
-    arp_table: dict[str, str],
+    arp_table: dict[str, IpAddressValue],
     hostnames: dict[str, str] | None = None,
 ) -> tuple[int, int]:
     result = apply_ip_mac_changes(topology, arp_table, hostnames)
@@ -346,7 +340,7 @@ def apply_ip_mac_to_topology(
 
 def apply_ip_mac_changes(
     topology: Topology,
-    arp_table: dict[str, str],
+    arp_table: dict[str, IpAddressValue],
     hostnames: dict[str, str] | None = None,
 ) -> IpMacApplyResult:
     ip_updates = 0
@@ -358,10 +352,18 @@ def apply_ip_mac_changes(
         if not mac:
             continue
         if mac in arp_table:
-            ip = arp_table[mac]
-            if node.ip != ip and (not node.ip or node.metadata.get("arp_discovered_ip")):
-                node.ip = ip
-                node.metadata["arp_discovered_ip"] = ip
+            discovered_ips = _address_values(arp_table[mac])
+            previous_ips = node_ip_addresses(node)
+            previous_primary = node.ip
+            discovered_primary = bool(node.metadata.get("arp_discovered_ip"))
+            if discovered_ips and (not node.ip or discovered_primary):
+                node.ip = discovered_ips[0]
+                node.metadata["arp_discovered_ip"] = node.ip
+            combined = _unique_addresses([node.ip, *discovered_ips])
+            if discovered_ips:
+                node.metadata["arp_discovered_ips"] = discovered_ips
+                node.metadata["ip_addresses"] = combined
+            if previous_primary != node.ip or previous_ips != combined:
                 ip_updates += 1
                 changed_node_ids.add(node.id)
 
@@ -386,7 +388,7 @@ def apply_ip_mac_changes(
     )
 
 
-def apply_arp_to_topology(topology: Topology, arp_table: dict[str, str]) -> int:
+def apply_arp_to_topology(topology: Topology, arp_table: dict[str, IpAddressValue]) -> int:
     ip_updates, _name_updates = apply_ip_mac_to_topology(topology, arp_table)
     return ip_updates
 
@@ -472,20 +474,69 @@ def infer_default_networks(topology: Topology) -> list[str]:
     networks: list[str] = []
     seen: set[str] = set()
     for node in topology.nodes:
-        if not node.ip:
-            continue
+        for node_ip in node_ip_addresses(node):
+            try:
+                address = ip_address(node_ip)
+            except ValueError:
+                continue
+            if address.version != 4:
+                continue
+            parts = node_ip.split(".")
+            network = ".".join(parts[:3] + ["0"]) + "/24"
+            if network not in seen:
+                seen.add(network)
+                networks.append(network)
+    return networks
+
+
+def _append_address(table: IpAddressTable, mac: str, address: str) -> None:
+    values = table.setdefault(mac, [])
+    if address and address not in values:
+        values.append(address)
+
+
+def _address_values(value: IpAddressValue | object) -> list[str]:
+    raw_values = value if isinstance(value, (list, tuple, set)) else [value]
+    addresses: list[str] = []
+    for raw in raw_values:
+        text = str(raw).strip()
         try:
-            address = ip_address(node.ip)
+            address = ip_address(text)
         except ValueError:
             continue
-        if address.version != 4:
+        if address.version == 4 and str(address) not in addresses:
+            addresses.append(str(address))
+    return addresses
+
+
+def _canonical_address_table(table: dict[str, IpAddressValue]) -> IpAddressTable:
+    canonical: IpAddressTable = {}
+    for mac, value in table.items():
+        normalized = normalize_mac(str(mac)).upper()
+        if not normalized:
             continue
-        parts = node.ip.split(".")
-        network = ".".join(parts[:3] + ["0"]) + "/24"
-        if network not in seen:
-            seen.add(network)
-            networks.append(network)
-    return networks
+        for address in _address_values(value):
+            _append_address(canonical, normalized, address)
+    return canonical
+
+
+def _merge_address_tables(*tables: dict[str, IpAddressValue]) -> IpAddressTable:
+    merged: IpAddressTable = {}
+    for table in tables:
+        canonical = _canonical_address_table(table)
+        for mac, addresses in canonical.items():
+            for address in addresses:
+                _append_address(merged, mac, address)
+    return merged
+
+
+def _unique_addresses(values: list[str]) -> list[str]:
+    addresses: list[str] = []
+    for value in values:
+        text = str(value).strip()
+        if text and text not in addresses:
+            addresses.append(text)
+    return addresses
 
 
 def _expand_networks(

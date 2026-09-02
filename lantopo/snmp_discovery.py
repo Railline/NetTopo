@@ -613,18 +613,24 @@ def discover(
     return nodes, errors
 
 
-def build_lldp_links(topology: Topology, create_unresolved_neighbors: bool = True) -> list[Link]:
+def build_lldp_links(
+    topology: Topology,
+    create_unresolved_neighbors: bool = True,
+    source_node_ids: set[str] | None = None,
+) -> list[Link]:
     links: list[Link] = []
     nodes_by_alias = _build_node_aliases(topology.nodes)
     existing_pairs = {
         frozenset((link.source, link.target))
         for link in topology.links
-        if link.source and link.target
+        if link.source and link.target and link.protocol != "mac-table"
     }
     new_pairs: set[frozenset[str]] = set()
     used_ports = _used_lldp_ports(topology.links)
 
     for source in topology.nodes:
+        if source_node_ids is not None and source.id not in source_node_ids:
+            continue
         neighbors = []
         for key in ("lldp_neighbors", "cdp_neighbors"):
             value = source.metadata.get(key, [])
@@ -700,6 +706,76 @@ def prune_conflicting_discovery_links(topology: Topology) -> int:
         if link.id not in remove_ids or link.id in keep_ids
     ]
     return before - len(topology.links)
+
+
+def prune_stale_discovery_links(
+    topology: Topology,
+    validated_node_ids: set[str] | None = None,
+) -> int:
+    """Remove LLDP/CDP links contradicted by a node's current neighbor table."""
+    before = len(topology.links)
+    retained: list[Link] = []
+    for link in topology.links:
+        if link.protocol not in {"lldp", "cdp"}:
+            retained.append(link)
+            continue
+        source = topology.node_by_id(link.source)
+        target = topology.node_by_id(link.target)
+        if not source or not target:
+            retained.append(link)
+            continue
+        source_state = (
+            _discovery_link_side_state(source, link.source_port, target)
+            if validated_node_ids is None or source.id in validated_node_ids
+            else "unknown"
+        )
+        target_state = (
+            _discovery_link_side_state(target, link.target_port, source)
+            if validated_node_ids is None or target.id in validated_node_ids
+            else "unknown"
+        )
+        if "supported" in {source_state, target_state}:
+            retained.append(link)
+        elif source_state in {"absent", "conflicting"}:
+            continue
+        elif target_state == "conflicting":
+            continue
+        else:
+            retained.append(link)
+    topology.links = retained
+    return before - len(topology.links)
+
+
+def _discovery_link_side_state(node: Node, local_port: str, remote: Node) -> str:
+    if not local_port:
+        return "unknown"
+    neighbors: list[dict[str, object]] = []
+    has_current_table = False
+    for key in ("lldp_neighbors", "cdp_neighbors"):
+        if key not in node.metadata:
+            continue
+        value = node.metadata.get(key)
+        if not isinstance(value, list):
+            continue
+        has_current_table = True
+        neighbors.extend(item for item in value if isinstance(item, dict))
+    if not has_current_table:
+        return "unknown"
+    same_port = [
+        neighbor for neighbor in neighbors
+        if _port_key(str(neighbor.get("local_port", ""))) == _port_key(local_port)
+    ]
+    remote_aliases = _node_aliases(remote)
+    for neighbor in same_port:
+        values = {
+            str(neighbor.get("remote_name", "")),
+            str(neighbor.get("remote_ip", "")),
+            str(neighbor.get("remote_chassis_id", "")),
+            decode_snmp_identifier(str(neighbor.get("remote_port", ""))),
+        }
+        if any(_normalize_name(value) in remote_aliases for value in values if value):
+            return "supported"
+    return "conflicting" if same_port else "absent"
 
 
 def _used_lldp_ports(links: list[Link]) -> set[tuple[str, str]]:
@@ -779,7 +855,7 @@ def build_mac_endpoint_nodes(topology: Topology, max_macs_per_edge_port: int = 3
                     source=source.id,
                     target=target.id,
                     source_port=port,
-                    target_port=str(row.get("ip", "")) or mac,
+                    target_port="",
                     speed=str(row.get("speed", "")) or _speed_for_port(source, port),
                     protocol="mac-table",
                     metadata={"edge_inferred": True},
@@ -789,18 +865,58 @@ def build_mac_endpoint_nodes(topology: Topology, max_macs_per_edge_port: int = 3
     return new_links
 
 
-def prune_mac_table_links(topology: Topology, max_macs_per_edge_port: int = 3) -> int:
+def prune_mac_table_links(
+    topology: Topology,
+    max_macs_per_edge_port: int = 3,
+    validate_current_table: bool = False,
+    validated_node_ids: set[str] | None = None,
+) -> int:
     port_mac_counts = _mac_count_by_switch_port(topology)
     network_link_ports = _network_link_ports(topology)
+    discovery_pairs = {
+        frozenset((link.source, link.target))
+        for link in topology.links
+        if link.protocol in {"lldp", "cdp"} and link.source and link.target
+    }
     before = len(topology.links)
-    topology.links = [
-        link for link in topology.links
-        if link.protocol != "mac-table"
-        or (
-            _port_key(link.source_port) not in network_link_ports.get(link.source, set())
-            and port_mac_counts.get((link.source, _port_key(link.source_port)), 0) <= max_macs_per_edge_port
+    retained: list[Link] = []
+    for link in topology.links:
+        if link.protocol != "mac-table":
+            retained.append(link)
+            continue
+        source_port = _port_key(link.source_port)
+        pair = frozenset((link.source, link.target))
+        if pair in discovery_pairs:
+            continue
+        if source_port in network_link_ports.get(link.source, set()):
+            continue
+        if port_mac_counts.get((link.source, source_port), 0) > max_macs_per_edge_port:
+            continue
+        source = topology.node_by_id(link.source)
+        target = topology.node_by_id(link.target)
+        can_validate_source = (
+            validate_current_table
+            and source
+            and target
+            and "mac_table" in source.metadata
+            and (validated_node_ids is None or source.id in validated_node_ids)
         )
-    ]
+        if can_validate_source:
+            mac_table = source.metadata.get("mac_table")
+            target_mac = normalize_mac(str(target.metadata.get("mac_address", ""))).upper()
+            if isinstance(mac_table, list) and target_mac:
+                matching_rows = [
+                    row for row in mac_table
+                    if isinstance(row, dict)
+                    and normalize_mac(str(row.get("mac", ""))).upper() == target_mac
+                    and _port_key(str(row.get("port", ""))) == source_port
+                ]
+                if not matching_rows:
+                    continue
+        # A MAC or IP identifies the endpoint; it is not a physical remote port.
+        link.target_port = ""
+        retained.append(link)
+    topology.links = retained
     linked_node_ids = {link.source for link in topology.links} | {link.target for link in topology.links}
     topology.nodes = [
         node for node in topology.nodes
@@ -880,6 +996,16 @@ def node_device_class_value(node: Node) -> str:
     if node.role in {"endpoint", "server"}:
         return "terminal"
     return "unknown"
+
+
+def replace_node_snmp_profile(existing: Node, discovered: Node) -> bool:
+    profile = discovered.metadata.get("snmp_profile")
+    if not isinstance(profile, dict) or not profile:
+        return False
+    previous = existing.metadata.get("snmp_profile")
+    existing.metadata["snmp_profile"] = dict(profile)
+    existing.metadata.pop("snmp_profiles", None)
+    return previous != profile
 
 
 def _speed_for_port(node: Node, port: str) -> str:

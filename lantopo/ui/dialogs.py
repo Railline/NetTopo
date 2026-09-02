@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
 
 from lantopo.assets import cache_icon_url, icon_label, list_icons
 from lantopo.i18n import DEVICE_CLASS_LABELS, ROLE_LABELS, device_class_label, role_label, tr
-from lantopo.models import Link, Node, Topology
+from lantopo.models import Link, Node, Topology, node_ip_text
 from lantopo.oui import normalize_mac, vendor_for_mac
 
 
@@ -410,7 +410,7 @@ class NodeDetailsDialog(QDialog):
         widget = QWidget()
         form = QFormLayout(widget)
         form.addRow(tr("Nom"), _copyable_text(node.name))
-        form.addRow("IP", _copyable_text(node.ip or "-"))
+        form.addRow("IP", _copyable_text(node_ip_text(node) or "-"))
         form.addRow(tr("Rôle"), _copyable_text(role_label(node.role) if node.role else "-"))
         form.addRow(tr("Modèle"), _copyable_text(node.model or "-"))
         form.addRow(tr("Emplacement"), _copyable_text(node.location or "-"))

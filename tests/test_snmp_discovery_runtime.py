@@ -65,9 +65,9 @@ class SnmpDiscoveryRuntimeTests(unittest.TestCase):
     def test_v3_system_data_survives_an_extended_collection_timeout(self) -> None:
         fake = self._fake_pysnmp_module()
         config = SnmpConfig(
-            targets=["192.168.0.254"],
+            targets=["192.0.2.254"],
             version="v3",
-            username="TSEI",
+            username="test-user",
             auth_key="auth-secret",
             privacy_key="privacy-secret",
             auth_protocol="SHA",
@@ -83,29 +83,29 @@ class SnmpDiscoveryRuntimeTests(unittest.TestCase):
 
         self.assertEqual(len(nodes), 1)
         node = nodes[0]
-        self.assertEqual(node.ip, "192.168.0.254")
-        self.assertEqual(node.name, "SW-SUR-02")
-        self.assertEqual(node.model, "Aruba 2530")
+        self.assertEqual(node.ip, "192.0.2.254")
+        self.assertEqual(node.name, "ACCESS-SW-01")
+        self.assertEqual(node.model, "Example Switch")
         self.assertEqual(node.metadata["mac_address"], "00:11:22:33:44:55")
         self.assertFalse(node.metadata["snmp_collection_complete"])
         self.assertEqual(node.metadata["snmp_collection_stage"], "identity")
         self.assertEqual(node.metadata["snmp_profile"]["target_timeout"], 900.0)
         self.assertNotIn("lldp_neighbors", node.metadata)
         self.assertEqual(len(errors), 1)
-        self.assertIn("192.168.0.254", errors[0])
+        self.assertIn("192.0.2.254", errors[0])
         self.assertEqual(_TransportTarget.create_calls[0]["retries"], 1)
 
         args, kwargs = _UsmUserData.calls[0]
-        self.assertEqual(args, ("TSEI", "auth-secret", "privacy-secret"))
+        self.assertEqual(args, ("test-user", "auth-secret", "privacy-secret"))
         self.assertIs(kwargs["authProtocol"], fake.usmHMACSHAAuthProtocol)
         self.assertIs(kwargs["privProtocol"], fake.usmAesCfb128Protocol)
 
     def test_successful_collection_is_marked_complete(self) -> None:
         fake = self._fake_pysnmp_module(walk_delay=0.0)
         config = SnmpConfig(
-            targets=["192.168.0.254"],
+            targets=["192.0.2.254"],
             version="v3",
-            username="TSEI",
+            username="test-user",
             auth_key="auth-secret",
             privacy_key="privacy-secret",
         )
@@ -148,9 +148,9 @@ class SnmpDiscoveryRuntimeTests(unittest.TestCase):
             object_count = max(0, len(args) - 4)
             if object_count == 3:
                 return None, 0, 0, [
-                    (object(), _Value("SW-SUR-02")),
-                    (object(), _Value("Aruba 2530")),
-                    (object(), _Value("Salle reseau")),
+                    (object(), _Value("ACCESS-SW-01")),
+                    (object(), _Value("Example Switch")),
+                    (object(), _Value("Test lab")),
                 ]
             return None, 0, 0, [(object(), _Value("0x001122334455"))]
 

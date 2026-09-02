@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QGraphicsScene
 
 from lantopo.branding import APP_NAME
 from lantopo.i18n import tr
-from lantopo.models import Link, Node, Topology
+from lantopo.models import Link, Node, Topology, node_ip_text
 from lantopo.oui import normalize_mac, vendor_for_mac
 
 
@@ -74,7 +74,7 @@ def export_topology_xlsx(topology: Topology, path: str | Path) -> None:
                         node.name,
                         _node_mac(node),
                         node.model,
-                        node.ip,
+                        node_ip_text(node),
                     ]
                     for node in topology.nodes
                     if _node_device_class(node) == "network"
@@ -131,7 +131,7 @@ def _terminal_row(node: Node, switch: Node | None, link: Link | None, switch_por
     mac = _node_mac(node)
     oui = _node_oui(node, mac)
     return [
-        node.ip,
+        node_ip_text(node),
         mac,
         oui,
         node.name,

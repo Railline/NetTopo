@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from lantopo.arp_discovery import (
+    IpAddressTable,
     IpMacDiscoveryStats,
     apply_ip_mac_changes,
     infer_default_networks,
@@ -39,7 +40,7 @@ from lantopo.i18n import current_language, set_language, tr
 from lantopo.layout import auto_layout
 from lantopo.link_style import SPEED_STYLES
 from lantopo.monitoring import CounterSample
-from lantopo.models import Link, Node, Topology
+from lantopo.models import Link, Node, Topology, node_ip_addresses, node_ip_text
 from lantopo.oui import normalize_mac, vendor_for_mac
 from lantopo.ports import port_key
 from lantopo.project_io import load_project, save_project
@@ -50,7 +51,9 @@ from lantopo.snmp_discovery import (
     normalize_topology_snmp_text,
     prune_conflicting_discovery_links,
     prune_mac_table_links,
+    prune_stale_discovery_links,
     reconcile_discovery_nodes,
+    replace_node_snmp_profile,
 )
 from lantopo.ui.canvas import NodeItem, TopologyScene, TopologyView, node_device_class
 from lantopo.ui.canvas import node_mac_address
@@ -588,12 +591,15 @@ class MainWindow(QMainWindow):
                 or existing_by_name.get(_alias(node.name))
             )
             if existing:
+                discovered_profile = node.metadata.get("snmp_profile")
                 existing.name = node.name or existing.name
                 existing.model = node.model or existing.model
                 existing.location = node.location or existing.location
                 existing.role = node.role or existing.role
                 existing.ip = node.ip or existing.ip
                 existing.metadata.update(node.metadata)
+                if isinstance(discovered_profile, dict) and discovered_profile:
+                    replace_node_snmp_profile(existing, node)
                 existing.metadata.pop("source", None)
                 if collection_complete:
                     refreshed_ids.add(existing.id)
@@ -618,12 +624,23 @@ class MainWindow(QMainWindow):
         node_count_before_links = len(self.topology.nodes)
         changed_links = self.detect_changed_auto_links(refreshed_ids) if not do_layout else []
         removed_stale_links = self.prune_stale_auto_links(refreshed_ids) if not do_layout else 0
-        removed_conflicting_links = prune_conflicting_discovery_links(self.topology)
-        lldp_links = build_lldp_links(self.topology)
+        removed_conflicting_links = prune_stale_discovery_links(
+            self.topology,
+            validated_node_ids=refreshed_ids,
+        )
+        removed_conflicting_links += prune_conflicting_discovery_links(self.topology)
+        lldp_links = build_lldp_links(
+            self.topology,
+            source_node_ids=refreshed_ids,
+        )
         self.topology.links.extend(lldp_links)
         merged_duplicates += reconcile_discovery_nodes(self.topology)
         removed_conflicting_links += prune_conflicting_discovery_links(self.topology)
-        removed_mac_links = prune_mac_table_links(self.topology)
+        removed_mac_links = prune_mac_table_links(
+            self.topology,
+            validate_current_table=True,
+            validated_node_ids=refreshed_ids,
+        )
         cleaned_links = removed_mac_links + removed_conflicting_links + removed_stale_links
         mac_links = build_mac_endpoint_nodes(self.topology)
         added_link_reports = self.describe_added_links(lldp_links + mac_links) if not do_layout else []
@@ -854,6 +871,7 @@ class MainWindow(QMainWindow):
             str(node.metadata.get("remote_port", "")),
             str(node.metadata.get("lldp_placeholder_key", "")),
         }
+        values.update(node_ip_addresses(node))
         return {_alias(value) for value in values if _alias(value)}
 
     def node_report(self, node: Node) -> str:
@@ -874,13 +892,13 @@ class MainWindow(QMainWindow):
             oui = ""
         return {
             "name": node.name or "",
-            "ip": node.ip or "",
+            "ip": node_ip_text(node),
             "mac": mac or "",
             "oui": oui or "",
         }
 
     def cleanup_mac_links(self) -> None:
-        removed = prune_mac_table_links(self.topology)
+        removed = prune_mac_table_links(self.topology, validate_current_table=True)
         self.scene.refresh()
         self.refresh_lists()
         self.set_status(tr("{count} liaison(s) MAC nettoyée(s)", count=removed))
@@ -944,7 +962,7 @@ class MainWindow(QMainWindow):
 
     def arp_scan_finished(
         self,
-        arp_table: dict[str, str],
+        arp_table: IpAddressTable,
         hostnames: dict[str, str],
         errors: list[str],
         stats: IpMacDiscoveryStats | None,
@@ -1129,7 +1147,8 @@ class MainWindow(QMainWindow):
         for node in self.topology.nodes:
             if not self.node_matches_filters(node):
                 continue
-            label = f"{node.name} - {node.ip}" if node.ip else node.name
+            ip_text = node_ip_text(node)
+            label = f"{node.name} - {ip_text}" if ip_text else node.name
             self.node_list.addItem(label)
             self.node_list.item(self.node_list.count() - 1).setData(Qt.UserRole, node.id)
 
@@ -1157,7 +1176,8 @@ class MainWindow(QMainWindow):
                 continue
             node = nodes_by_id.get(node_id)
             if node:
-                item.setText(f"{node.name} - {node.ip}" if node.ip else node.name)
+                ip_text = node_ip_text(node)
+                item.setText(f"{node.name} - {ip_text}" if ip_text else node.name)
 
         links_by_id = {link.id: link for link in self.topology.links}
         for index in range(self.link_list.count()):
@@ -1239,7 +1259,7 @@ class MainWindow(QMainWindow):
     def node_matches_query(self, node: Node, query: str) -> bool:
         mac = node_mac_address(node)
         vendor = str(node.metadata.get("oui_vendor", ""))
-        haystack = " ".join([node.name, node.ip, node.model, mac, vendor]).lower()
+        haystack = " ".join([node.name, node_ip_text(node), node.model, mac, vendor]).lower()
         return query in haystack
 
     def find_parent_switch(self, terminal: Node) -> Node | None:
@@ -1338,13 +1358,24 @@ class MainWindow(QMainWindow):
         groups: dict[tuple[tuple[str, str], ...], dict[str, object]] = {}
         targets_by_key: dict[tuple[tuple[str, str], ...], list[str]] = {}
         seen_targets: set[str] = set()
-        for node in self.topology.nodes:
-            if node_device_class(node) != "network" or not node.ip or node.ip in seen_targets:
+        network_nodes = [
+            node for node in self.topology.nodes
+            if node_device_class(node) == "network" and node.ip
+        ]
+        has_saved_profiles = any(
+            isinstance(node.metadata.get("snmp_profile"), dict)
+            and bool(node.metadata.get("snmp_profile"))
+            for node in network_nodes
+        )
+        for node in network_nodes:
+            if node.ip in seen_targets:
                 continue
-            seen_targets.add(node.ip)
             profile = node.metadata.get("snmp_profile", {})
             if not isinstance(profile, dict):
                 profile = {}
+            if has_saved_profiles and not profile:
+                continue
+            seen_targets.add(node.ip)
             merged = self.default_snmp_settings()
             merged.update({
                 "version": self.snmp_settings.get("version", merged["version"]),

@@ -121,3 +121,26 @@ class Topology:
             link for link in self.links
             if link.source != node_id and link.target != node_id
         ]
+
+
+def node_ip_addresses(node: Node) -> list[str]:
+    """Return the primary and additional cached addresses without duplicates."""
+    addresses: list[str] = []
+
+    def append(value: object) -> None:
+        text = str(value).strip()
+        if text and text not in addresses:
+            addresses.append(text)
+
+    append(node.ip)
+    stored = node.metadata.get("ip_addresses", [])
+    if isinstance(stored, (list, tuple, set)):
+        for value in stored:
+            append(value)
+    elif stored:
+        append(stored)
+    return addresses
+
+
+def node_ip_text(node: Node, separator: str = ", ") -> str:
+    return separator.join(node_ip_addresses(node))

@@ -75,14 +75,14 @@ class InternationalizationTests(unittest.TestCase):
         self.assertIn(
             "8 caractères",
             _snmp_security_validation_error(
-                "v3", "", "TSEI", "SHA", "short", "AES128", "long-enough"
+                "v3", "", "test-user", "SHA", "short", "AES128", "long-enough"
             ),
         )
         self.assertEqual(
             _snmp_security_validation_error(
                 "v3",
                 "",
-                "TSEI",
+                "test-user",
                 "SHA",
                 "auth-secret",
                 "AES128",
@@ -125,6 +125,32 @@ class InternationalizationTests(unittest.TestCase):
 
         self.assertEqual(window.node_list.item(0).text(), "New name - 192.0.2.25")
         self.assertIn("New name:gi1", window.link_list.item(0).text())
+        window.close()
+
+    def test_refresh_uses_only_nodes_with_saved_profiles_when_available(self) -> None:
+        profiled = Node(
+            name="Managed switch",
+            ip="192.0.2.10",
+            metadata={
+                "device_class": "network",
+                "snmp_profile": {"version": "v3", "username": "test-user"},
+            },
+        )
+        inferred = Node(
+            name="Inferred neighbor",
+            ip="192.0.2.11",
+            metadata={
+                "device_class": "network",
+                "source": "snmp-unresolved-neighbor",
+            },
+        )
+        window = MainWindow()
+        window.topology = Topology(nodes=[profiled, inferred])
+
+        configs = window.discovery_configs_from_topology()
+
+        self.assertEqual(len(configs), 1)
+        self.assertEqual(configs[0].targets, ["192.0.2.10"])
         window.close()
 
 

@@ -60,8 +60,12 @@ class ArpTests(unittest.TestCase):
             },
         )
 
-        self.assertEqual(updated, 1)
+        self.assertEqual(updated, 2)
         self.assertEqual(manual.ip, "192.0.2.10")
+        self.assertEqual(
+            manual.metadata["ip_addresses"],
+            ["192.0.2.10", "192.0.2.99"],
+        )
         self.assertEqual(discovered.ip, "192.0.2.20")
 
     def test_advanced_ip_scanner_cache_returns_ip_mac_and_hostname(self) -> None:
@@ -100,7 +104,7 @@ class ArpTests(unittest.TestCase):
             )
 
         ping.assert_not_called()
-        self.assertEqual(table[mac], "192.0.2.25")
+        self.assertEqual(table[mac], ["192.0.2.25", "192.0.2.99"])
         self.assertEqual(names[mac], "workstation-25")
         self.assertFalse(errors)
         self.assertFalse(stats.active_scan_used)

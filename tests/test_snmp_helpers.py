@@ -8,10 +8,13 @@ from lantopo.snmp_discovery import (
     _decode_snmp_text,
     _format_cdp_address,
     build_lldp_links,
+    build_mac_endpoint_nodes,
     classify_neighbor,
     decode_snmp_identifier,
     normalize_topology_snmp_text,
+    prune_stale_discovery_links,
     reconcile_discovery_nodes,
+    replace_node_snmp_profile,
 )
 
 
@@ -204,6 +207,30 @@ class SnmpHelperTests(unittest.TestCase):
         self.assertEqual(manual.metadata["device_class"], "network")
         self.assertEqual(manual.role, "access")
 
+    def test_successful_discovery_replaces_the_previous_snmp_profile(self) -> None:
+        existing = Node(
+            metadata={
+                "snmp_profile": {"version": "v2c"},
+                "snmp_profiles": [{"version": "v2c"}],
+            },
+        )
+        discovered = Node(
+            metadata={
+                "snmp_profile": {
+                    "version": "v3",
+                    "username": "test-user",
+                    "auth_protocol": "SHA",
+                    "privacy_protocol": "AES128",
+                }
+            },
+        )
+
+        changed = replace_node_snmp_profile(existing, discovered)
+
+        self.assertTrue(changed)
+        self.assertEqual(existing.metadata["snmp_profile"]["version"], "v3")
+        self.assertNotIn("snmp_profiles", existing.metadata)
+
     def test_empty_neighbor_record_is_ignored_when_building_links(self) -> None:
         source = Node(
             id="source",
@@ -227,6 +254,186 @@ class SnmpHelperTests(unittest.TestCase):
 
         self.assertEqual(links, [])
         self.assertEqual(topology.nodes, [source])
+
+    def test_link_building_can_be_limited_to_refreshed_sources(self) -> None:
+        current = Node(
+            id="current",
+            name="Current",
+            metadata={
+                "device_class": "network",
+                "lldp_neighbors": [{
+                    "protocol": "lldp",
+                    "remote_name": "Current neighbor",
+                    "local_port": "gi1",
+                }],
+            },
+        )
+        stale = Node(
+            id="stale",
+            name="Stale",
+            metadata={
+                "device_class": "network",
+                "lldp_neighbors": [{
+                    "protocol": "lldp",
+                    "remote_name": "Stale neighbor",
+                    "local_port": "gi2",
+                }],
+            },
+        )
+        current_neighbor = Node(id="current-neighbor", name="Current neighbor")
+        stale_neighbor = Node(id="stale-neighbor", name="Stale neighbor")
+        topology = Topology(nodes=[current, stale, current_neighbor, stale_neighbor])
+
+        links = build_lldp_links(
+            topology,
+            create_unresolved_neighbors=False,
+            source_node_ids={current.id},
+        )
+
+        self.assertEqual(len(links), 1)
+        self.assertEqual(links[0].source, current.id)
+        self.assertEqual(links[0].target, current_neighbor.id)
+
+    def test_current_lldp_replaces_a_stale_link_using_the_same_port(self) -> None:
+        access_a = Node(
+            id="access-a",
+            name="ACCESS-A",
+            ip="192.0.2.8",
+            metadata={
+                "device_class": "network",
+                "mac_address": "02:00:00:00:00:08",
+                "lldp_neighbors": [{
+                    "protocol": "lldp",
+                    "remote_name": "DISTRIBUTION-A",
+                    "remote_chassis_id": "02:00:00:00:00:09",
+                    "local_port": "Port #22",
+                    "remote_port": "GigabitEthernet 1/21",
+                }],
+            },
+        )
+        distribution_a = Node(
+            id="distribution-a",
+            name="DISTRIBUTION-A",
+            ip="192.0.2.9",
+            metadata={
+                "device_class": "network",
+                "mac_address": "02:00:00:00:00:09",
+                "lldp_neighbors": [{
+                    "protocol": "lldp",
+                    "remote_name": "ACCESS-A",
+                    "remote_chassis_id": "02:00:00:00:00:08",
+                    "local_port": "GigabitEthernet 1/21",
+                    "remote_port": "Port #22",
+                }],
+            },
+        )
+        wrong_switch = Node(
+            id="wrong-switch",
+            name="STALE-NEIGHBOR",
+            metadata={"device_class": "network", "lldp_neighbors": []},
+        )
+        topology = Topology(
+            nodes=[access_a, distribution_a, wrong_switch],
+            links=[Link(
+                source=distribution_a.id,
+                target=wrong_switch.id,
+                source_port="GigabitEthernet 1/21",
+                target_port="gi9",
+                protocol="lldp",
+            )],
+        )
+
+        prune_stale_discovery_links(topology)
+        topology.links.extend(build_lldp_links(topology, create_unresolved_neighbors=False))
+
+        self.assertEqual(len(topology.links), 1)
+        link = topology.links[0]
+        self.assertEqual({link.source, link.target}, {access_a.id, distribution_a.id})
+        self.assertEqual(link.source_port, "Port #22")
+        self.assertEqual(link.target_port, "GigabitEthernet 1/21")
+
+    def test_reconciliation_preserves_stored_links_until_a_refresh(self) -> None:
+        source = Node(
+            id="source",
+            metadata={"device_class": "network", "lldp_neighbors": []},
+        )
+        target = Node(
+            id="target",
+            metadata={"device_class": "network", "lldp_neighbors": []},
+        )
+        stored_link = Link(
+            source=source.id,
+            target=target.id,
+            source_port="GigabitEthernet1",
+            protocol="lldp",
+        )
+        topology = Topology(nodes=[source, target], links=[stored_link])
+
+        reconcile_discovery_nodes(topology)
+
+        self.assertEqual(topology.links, [stored_link])
+
+        prune_stale_discovery_links(topology, validated_node_ids={target.id})
+
+        self.assertEqual(topology.links, [stored_link])
+
+    def test_lldp_link_supersedes_parallel_mac_table_link(self) -> None:
+        source = Node(
+            id="source",
+            name="Switch",
+            metadata={
+                "device_class": "network",
+                "lldp_neighbors": [{
+                    "protocol": "lldp",
+                    "remote_name": "WORKSTATION-01",
+                    "remote_chassis_id": "02:00:00:00:00:42",
+                    "local_port": "GE4",
+                }],
+                "mac_table": [{"mac": "02:00:00:00:00:42", "port": "GigabitEthernet4"}],
+            },
+        )
+        terminal = Node(
+            id="terminal",
+            name="WORKSTATION-01",
+            role="endpoint",
+            metadata={"device_class": "terminal", "mac_address": "02:00:00:00:00:42"},
+        )
+        topology = Topology(
+            nodes=[source, terminal],
+            links=[Link(
+                source=source.id,
+                target=terminal.id,
+                source_port="GigabitEthernet4",
+                target_port=terminal.metadata["mac_address"],
+                protocol="mac-table",
+            )],
+        )
+
+        topology.links.extend(build_lldp_links(topology, create_unresolved_neighbors=False))
+        reconcile_discovery_nodes(topology)
+
+        self.assertEqual(len(topology.links), 1)
+        self.assertEqual(topology.links[0].protocol, "lldp")
+
+    def test_mac_table_link_does_not_use_endpoint_identity_as_remote_port(self) -> None:
+        source = Node(
+            id="source",
+            metadata={
+                "device_class": "network",
+                "mac_table": [{
+                    "mac": "00:00:5E:00:53:42",
+                    "port": "GigabitEthernet10",
+                    "ip": "192.0.2.42",
+                }],
+            },
+        )
+        topology = Topology(nodes=[source])
+
+        links = build_mac_endpoint_nodes(topology)
+
+        self.assertEqual(len(links), 1)
+        self.assertEqual(links[0].source_port, "GigabitEthernet10")
+        self.assertEqual(links[0].target_port, "")
 
 
 if __name__ == "__main__":

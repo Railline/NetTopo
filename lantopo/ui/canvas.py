@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 from lantopo.assets import resolve_icon_path
 from lantopo.i18n import role_label, tr
 from lantopo.link_style import speed_color
-from lantopo.models import Link, Node, Topology
+from lantopo.models import Link, Node, Topology, node_ip_text
 from lantopo.oui import normalize_mac, vendor_for_mac
 from lantopo.snmp_discovery import decode_snmp_identifier, decode_snmp_text
 
@@ -108,7 +108,7 @@ class NodeItem(QGraphicsItem):
             vendor = vendor_for_mac(mac)
         if vendor == "OUI inconnu":
             vendor = ""
-        ip = self.node.ip
+        ip = node_ip_text(self.node)
         painter.setPen(QColor("#edf4fa"))
         font = QFont("Segoe UI", 9)
         font.setBold(True)
@@ -144,7 +144,7 @@ class NodeItem(QGraphicsItem):
             painter.drawText(QRectF(-text_width / 2, text_top, text_width, 20), Qt.AlignCenter, self.node.name)
             painter.setPen(QColor("#9fb0bf"))
             painter.setFont(QFont("Segoe UI", 8))
-            subtitle = self.node.model or self.node.ip or role_label(self.node.role)
+            subtitle = self.node.model or ip or role_label(self.node.role)
             painter.drawText(QRectF(-text_width / 2, text_top + 24, text_width, 18), Qt.AlignCenter, subtitle)
 
     def _draw_default_icon(self, painter: QPainter, rect: QRectF) -> None:
@@ -542,6 +542,7 @@ def _clean_terminal_name(name: str, mac: str) -> str:
 
 def _node_display_lines(node: Node) -> list[str]:
     mac = node_mac_address(node)
+    ip_text = node_ip_text(node)
     vendor = str(node.metadata.get("oui_vendor", ""))
     if (not vendor or vendor == "OUI inconnu") and mac:
         vendor = vendor_for_mac(mac)
@@ -550,19 +551,19 @@ def _node_display_lines(node: Node) -> list[str]:
     if node_device_class(node) == "terminal" and mac:
         return [
             decode_snmp_text(_clean_terminal_name(node.name, mac)) or mac,
-            node.ip or "-",
+            ip_text or "-",
             vendor or "-",
             mac,
         ]
     if node_device_class(node) == "network":
-        lines = [decode_snmp_text(node.name), decode_snmp_text(node.model) or role_label(node.role), mac or node.ip]
-        if mac and node.ip:
-            lines.append(node.ip)
+        lines = [decode_snmp_text(node.name), decode_snmp_text(node.model) or role_label(node.role), mac or ip_text]
+        if mac and ip_text:
+            lines.append(ip_text)
         return lines
     return [
         decode_snmp_text(node.name),
-        vendor or mac or node.model or node.ip or role_label(node.role),
-        node.ip or (mac if vendor else ""),
+        vendor or mac or node.model or ip_text or role_label(node.role),
+        ip_text or (mac if vendor else ""),
     ]
 
 
@@ -704,13 +705,13 @@ class TopologyView(QGraphicsView):
             return
         mac = node_mac_address(node)
         values = {
-            copy_ip: node.ip,
+            copy_ip: node_ip_text(node),
             copy_mac: mac,
             copy_model: node.model,
             copy_all: "\n".join(
                 part for part in [
                     f"{tr('Nom')}: {node.name}",
-                    f"IP: {node.ip}" if node.ip else "",
+                    f"IP: {node_ip_text(node)}" if node_ip_text(node) else "",
                     f"MAC: {mac}" if mac else "",
                     f"{tr('Modèle')}: {node.model}" if node.model else "",
                     f"{tr('Rôle')}: {role_label(node.role)}" if node.role else "",

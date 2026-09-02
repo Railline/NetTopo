@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QDialog, QLineEdit, QTableWidget, QTableWidgetItem
 
 from lantopo.layout import auto_layout
 from lantopo.i18n import tr
-from lantopo.models import Link, Node, Topology
+from lantopo.models import Link, Node, Topology, node_ip_text
 from lantopo.oui import vendor_for_mac
 from lantopo.ui.canvas import TopologyScene, TopologyView, node_device_class, node_mac_address
 
@@ -77,9 +77,11 @@ class TerminalCanvasDialog(QDialog):
             if link.source == self.switch.id:
                 terminal = self.source_nodes_by_id.get(link.target)
                 source_port = link.source_port
+                terminal_port = link.target_port
             elif link.target == self.switch.id:
                 terminal = self.source_nodes_by_id.get(link.source)
                 source_port = link.target_port
+                terminal_port = link.source_port
             else:
                 continue
             if not terminal or node_device_class(terminal) != "terminal":
@@ -97,7 +99,7 @@ class TerminalCanvasDialog(QDialog):
                     source=switch_copy.id,
                     target=terminal_copy.id,
                     source_port=source_port,
-                    target_port=terminal_copy.ip or node_mac_address(terminal_copy),
+                    target_port="" if link.protocol == "mac-table" else terminal_port,
                     protocol=link.protocol,
                     speed=link.speed,
                     metadata=dict(link.metadata),
@@ -108,7 +110,7 @@ class TerminalCanvasDialog(QDialog):
     def _matches(self, node: Node, query: str) -> bool:
         mac = node_mac_address(node)
         vendor = self._vendor(node)
-        haystack = " ".join([node.name, node.ip, mac, vendor]).lower()
+        haystack = " ".join([node.name, node_ip_text(node), mac, vendor]).lower()
         return query in haystack
 
     def refresh_table(self) -> None:
@@ -122,7 +124,7 @@ class TerminalCanvasDialog(QDialog):
         for row, node in enumerate(terminals):
             values = [
                 node.name,
-                node.ip or "-",
+                node_ip_text(node) or "-",
                 node_mac_address(node) or "-",
                 self._vendor(node) or "-",
                 str(node.metadata.get("switch_port", "")) or "-",

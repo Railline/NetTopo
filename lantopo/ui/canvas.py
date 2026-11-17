@@ -595,6 +595,8 @@ class TopologyView(QGraphicsView):
         self.on_node_edit: Callable[[Node], None] | None = None
         self.on_node_delete: Callable[[Node], None] | None = None
         self.on_node_terminals: Callable[[Node], None] | None = None
+        self.on_node_refresh: Callable[[Node], None] | None = None
+        self.on_node_snmp_profile: Callable[[Node], None] | None = None
         self._middle_pan_active = False
         self._middle_pan_pos = QPoint()
         self.setRenderHint(QPainter.Antialiasing)
@@ -672,8 +674,14 @@ class TopologyView(QGraphicsView):
         menu = QMenu(self)
         details = None
         terminals = None
+        refresh = None
+        snmp_profile = None
         edit = None
         delete = None
+        if node_type == "network" and self.on_node_refresh:
+            refresh = menu.addAction(tr("Actualiser ce switch via SNMP"))
+        if node_type == "network" and self.on_node_snmp_profile:
+            snmp_profile = menu.addAction(tr("Modifier la connexion SNMP..."))
         if node_type == "network" and self.on_node_raw_details:
             details = menu.addAction(tr("Voir les données SNMP"))
         if node_type == "network" and self.on_node_terminals:
@@ -690,6 +698,12 @@ class TopologyView(QGraphicsView):
         copy_all = menu.addAction(tr("Copier toutes les informations"))
         action = menu.exec(event.globalPos())
         if not action:
+            return
+        if refresh and action == refresh and self.on_node_refresh:
+            self.on_node_refresh(node)
+            return
+        if snmp_profile and action == snmp_profile and self.on_node_snmp_profile:
+            self.on_node_snmp_profile(node)
             return
         if details and action == details and self.on_node_raw_details:
             self.on_node_raw_details(node)

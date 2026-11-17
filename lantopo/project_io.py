@@ -22,7 +22,18 @@ def load_project(path: str | Path) -> Topology:
 
 
 def save_project(path: str | Path, topology: Topology) -> None:
-    target = Path(path)
+    payload = topology.to_dict()
+    _clear_transient_monitoring_payload(payload)
+    _write_project_payload(Path(path), protect_project_payload(payload))
+
+
+def save_project_unencrypted(path: str | Path, topology: Topology) -> None:
+    payload = topology.to_dict()
+    _clear_transient_monitoring_payload(payload)
+    _write_project_payload(Path(path), payload)
+
+
+def _write_project_payload(target: Path, payload: dict[str, object]) -> None:
     temporary_path: Path | None = None
     try:
         with NamedTemporaryFile(
@@ -34,9 +45,6 @@ def save_project(path: str | Path, topology: Topology) -> None:
             delete=False,
         ) as handle:
             temporary_path = Path(handle.name)
-            payload = topology.to_dict()
-            _clear_transient_monitoring_payload(payload)
-            payload = protect_project_payload(payload)
             json.dump(payload, handle, indent=2, ensure_ascii=False)
             handle.flush()
             os.fsync(handle.fileno())

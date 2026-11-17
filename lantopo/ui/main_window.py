@@ -43,7 +43,7 @@ from lantopo.monitoring import CounterSample
 from lantopo.models import Link, Node, Topology, node_ip_addresses, node_ip_text
 from lantopo.oui import normalize_mac, vendor_for_mac
 from lantopo.ports import port_key
-from lantopo.project_io import load_project, save_project
+from lantopo.project_io import load_project, save_project, save_project_unencrypted
 from lantopo.snmp_discovery import (
     SnmpConfig,
     build_lldp_links,
@@ -100,6 +100,8 @@ class MainWindow(QMainWindow):
         self.view.on_node_double_clicked = self.show_node_details
         self.view.on_node_raw_details = self.show_raw_node_details
         self.view.on_node_terminals = self.show_terminal_canvas
+        self.view.on_node_refresh = self.refresh_node_snmp
+        self.view.on_node_snmp_profile = self.edit_node_snmp_profile
         self.view.on_node_edit = self.edit_node
         self.view.on_node_delete = self.delete_node
 
@@ -148,6 +150,7 @@ class MainWindow(QMainWindow):
             "open": self.open_project,
             "save": self.save_project,
             "save_as": self.save_project_as,
+            "export_plain_json": self.export_unencrypted_project,
             "add_node": self.add_node,
             "add_link": self.add_link,
             "discover": self.run_discovery,
@@ -181,7 +184,7 @@ class MainWindow(QMainWindow):
         self.toolbar.addSeparator()
 
         groups = {
-            "project": ["new", "open", "save", "save_as"],
+            "project": ["new", "open", "save", "save_as", "export_plain_json"],
             "topology": ["add_node", "add_link", "optimize", "cleanup", "classify"],
             "discovery": ["discover", "refresh", "monitor", "arp"],
             "export": ["export_png", "export_svg", "export_xlsx"],
@@ -223,6 +226,7 @@ class MainWindow(QMainWindow):
             "open": "Ouvrir un projet...",
             "save": "Enregistrer",
             "save_as": "Enregistrer sous...",
+            "export_plain_json": "Exporter un JSON non chiffré...",
             "add_node": "Ajouter un équipement...",
             "add_link": "Ajouter une liaison...",
             "discover": "Découvrir via SNMP...",
@@ -243,6 +247,7 @@ class MainWindow(QMainWindow):
             "open": "Ouvrir un projet de topologie JSON.",
             "save": "Enregistrer le projet courant.",
             "save_as": "Enregistrer une copie du projet courant.",
+            "export_plain_json": "Exporter une copie portable contenant les identifiants SNMP en clair.",
             "add_node": "Ajouter manuellement un équipement réseau ou terminal.",
             "add_link": "Ajouter manuellement une liaison entre deux équipements.",
             "discover": "Découvrir des équipements et leurs voisins par SNMP.",
@@ -424,6 +429,44 @@ class MainWindow(QMainWindow):
             return False
         return True
 
+    def export_unencrypted_project(self) -> None:
+        answer = QMessageBox.warning(
+            self,
+            tr("Export JSON non chiffré"),
+            tr(
+                "Ce fichier contiendra les communautés et mots de passe SNMP en clair. "
+                "Ne le publiez pas et transmettez-le uniquement par un canal sécurisé.\n\n"
+                "Le destinataire devra l'ouvrir puis l'enregistrer avec NetTopo pour le rechiffrer."
+            ),
+            QMessageBox.Yes | QMessageBox.Cancel,
+            QMessageBox.Cancel,
+        )
+        if answer != QMessageBox.Yes:
+            return
+        suggested = "NetTopo-non-chiffre.json"
+        if self.project_path is not None:
+            suggested = str(
+                self.project_path.with_name(f"{self.project_path.stem}-non-chiffre.json")
+            )
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            tr("Exporter un projet non chiffré"),
+            suggested,
+            "NetTopo JSON (*.json)",
+        )
+        if not path:
+            return
+        target = Path(path)
+        if target.suffix.lower() != ".json":
+            target = target.with_suffix(".json")
+        self.store_topology_settings()
+        try:
+            save_project_unencrypted(target, self.topology)
+        except (OSError, ValueError) as error:
+            QMessageBox.critical(self, tr("Export impossible"), str(error))
+            return
+        self.set_status(tr("Projet non chiffré exporté : {name}", name=target.name))
+
     def add_node(self, node: Node | None = None) -> None:
         dialog = NodeDialog(node, self)
         if dialog.exec():
@@ -498,7 +541,7 @@ class MainWindow(QMainWindow):
         config = SnmpConfig(**config_values)
         self.update_settings_from_config(config)
         self.last_snmp_config = config
-        self.start_discovery(config, do_layout=True)
+        self.start_discovery(config, do_layout=not bool(self.topology.nodes))
 
     def refresh_snmp(self) -> None:
         configs = self.discovery_configs_from_topology()
@@ -506,6 +549,46 @@ class MainWindow(QMainWindow):
             self.run_discovery()
             return
         self.start_discovery(configs, do_layout=False)
+
+    def refresh_node_snmp(self, node: Node) -> None:
+        if not node.ip:
+            QMessageBox.information(
+                self,
+                tr("Actualisation SNMP impossible"),
+                tr("Ce switch ne possède pas d'adresse IP."),
+            )
+            return
+        profile = node.metadata.get("snmp_profile")
+        if not isinstance(profile, dict) or not profile:
+            self.edit_node_snmp_profile(node)
+            return
+        config = self.snmp_config_from_profile(profile, [node.ip])
+        self.start_discovery(config, do_layout=False)
+
+    def edit_node_snmp_profile(self, node: Node) -> None:
+        if not node.ip:
+            QMessageBox.information(
+                self,
+                tr("Connexion SNMP"),
+                tr("Ajoutez d'abord une adresse IP à ce switch."),
+            )
+            return
+        settings = dict(self.snmp_settings)
+        profile = node.metadata.get("snmp_profile")
+        if isinstance(profile, dict):
+            settings.update(profile)
+        dialog = DiscoveryDialog(self, settings)
+        dialog.setWindowTitle(tr("Connexion SNMP - {name}", name=node.name))
+        dialog.targets.setPlainText(node.ip)
+        dialog.targets.setReadOnly(True)
+        if not dialog.exec():
+            return
+        values = dialog.get_config()
+        values["max_concurrency"] = int(self.snmp_settings.get("max_concurrency", 16))
+        config = SnmpConfig(**values)
+        node.metadata["snmp_profile"] = config.profile()
+        self.set_status(tr("Connexion SNMP mise à jour : {name}", name=node.name))
+        self.start_discovery(config, do_layout=False)
 
     def start_discovery(self, config: SnmpConfig | list[SnmpConfig], do_layout: bool) -> None:
         if self.discovery_thread and self.discovery_thread.isRunning():
@@ -571,6 +654,8 @@ class MainWindow(QMainWindow):
         updated = 0
         refreshed_ids: set[str] = set()
         merged_duplicates = reconcile_discovery_nodes(self.topology)
+        new_node_origin_x = max((node.x for node in self.topology.nodes), default=-160.0) + 320.0
+        new_node_origin_y = min((node.y for node in self.topology.nodes), default=160.0)
         existing_by_ip = {node.ip: node for node in self.topology.nodes if node.ip}
         existing_by_mac = {
             node_mac_address(node).upper(): node
@@ -582,7 +667,7 @@ class MainWindow(QMainWindow):
             for node in self.topology.nodes
             if _alias(node.name) and str(node.metadata.get("source", "")) == "snmp-unresolved-neighbor"
         }
-        for index, node in enumerate(nodes):
+        for node in nodes:
             discovered_mac = node_mac_address(node).upper()
             collection_complete = bool(node.metadata.get("snmp_collection_complete", True))
             existing = (
@@ -605,8 +690,8 @@ class MainWindow(QMainWindow):
                     refreshed_ids.add(existing.id)
                 updated += 1
                 continue
-            node.x = 160 + (index % 5) * 210
-            node.y = 160 + (index // 5) * 170
+            node.x = new_node_origin_x + (added % 5) * 210
+            node.y = new_node_origin_y + (added // 5) * 170
             self.topology.nodes.append(node)
             if collection_complete:
                 refreshed_ids.add(node.id)

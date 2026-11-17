@@ -4,6 +4,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from zipfile import ZipFile
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -55,6 +56,8 @@ class InternationalizationTests(unittest.TestCase):
         self.assertEqual(window.toolbar_buttons["project"].text(), "Project")
         self.assertEqual(window.actions["refresh"].text(), "Refresh SNMP data")
         self.assertEqual(window.actions["arp"].text(), "Match IP addresses (cache + ARP)...")
+        self.assertEqual(window.actions["export_plain_json"].text(), "Export unencrypted JSON...")
+        self.assertEqual(tr("Actualiser ce switch via SNMP"), "Refresh this switch through SNMP")
         self.assertEqual(window.show_unknown.text(), "Unclassified")
         window.close()
 
@@ -151,6 +154,59 @@ class InternationalizationTests(unittest.TestCase):
 
         self.assertEqual(len(configs), 1)
         self.assertEqual(configs[0].targets, ["192.0.2.10"])
+        window.close()
+
+    def test_targeted_refresh_uses_the_node_profile_without_layout(self) -> None:
+        node = Node(
+            name="Managed switch",
+            ip="192.0.2.20",
+            metadata={
+                "device_class": "network",
+                "snmp_profile": {"version": "v3", "username": "test-user"},
+            },
+        )
+        window = MainWindow()
+
+        with patch.object(window, "start_discovery") as start:
+            window.refresh_node_snmp(node)
+
+        config = start.call_args.args[0]
+        self.assertEqual(config.targets, ["192.0.2.20"])
+        self.assertEqual(config.version, "v3")
+        self.assertFalse(start.call_args.kwargs["do_layout"])
+        window.close()
+
+    def test_refresh_preserves_existing_node_coordinates(self) -> None:
+        existing = Node(
+            id="switch",
+            name="Switch",
+            ip="192.0.2.30",
+            x=875.0,
+            y=-240.0,
+            metadata={"device_class": "network"},
+        )
+        discovered = Node(
+            id="discovered",
+            name="Switch refreshed",
+            ip="192.0.2.30",
+            metadata={
+                "device_class": "network",
+                "snmp_collection_complete": True,
+                "lldp_neighbor_count": 0,
+                "cdp_neighbor_count": 0,
+                "lldp_neighbors": [],
+                "cdp_neighbors": [],
+                "mac_table": [],
+            },
+        )
+        window = MainWindow()
+        window.topology = Topology(nodes=[existing])
+        window.scene.set_topology(window.topology)
+
+        with patch("lantopo.ui.main_window.QMessageBox.information"):
+            window.perform_discovery_results([discovered], [], do_layout=False)
+
+        self.assertEqual((existing.x, existing.y), (875.0, -240.0))
         window.close()
 
 

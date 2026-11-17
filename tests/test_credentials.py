@@ -8,7 +8,7 @@ from pathlib import Path
 
 from lantopo.credentials import SECRET_MARKER, CredentialLoadReport
 from lantopo.models import Topology
-from lantopo.project_io import load_project, save_project
+from lantopo.project_io import load_project, save_project, save_project_unencrypted
 
 
 @unittest.skipUnless(os.name == "nt", "NetTopo uses Windows DPAPI")
@@ -100,6 +100,40 @@ class ProjectCredentialTests(unittest.TestCase):
         self.assertEqual(loaded.metadata["snmp_settings"]["community"], "")
         report = getattr(loaded, "_credential_load_report")
         self.assertEqual(report.unavailable_fields, 1)
+
+    def test_unencrypted_export_can_be_reencrypted_by_the_recipient(self) -> None:
+        secrets = {
+            "community": "portable-community-placeholder",
+            "auth_key": "portable-auth-placeholder",
+            "privacy_key": "portable-privacy-placeholder",
+        }
+        topology = Topology.from_dict(
+            {
+                "metadata": {"snmp_settings": {"version": "v3", **secrets}},
+                "nodes": [],
+                "links": [],
+            }
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            plain_path = Path(directory) / "portable.json"
+            protected_path = Path(directory) / "protected.json"
+            save_project_unencrypted(plain_path, topology)
+            plain_text = plain_path.read_text(encoding="utf-8")
+            for secret in secrets.values():
+                self.assertIn(secret, plain_text)
+
+            loaded = load_project(plain_path)
+            self.assertEqual(
+                getattr(loaded, "_credential_load_report").legacy_plaintext_fields,
+                3,
+            )
+            save_project(protected_path, loaded)
+            protected_text = protected_path.read_text(encoding="utf-8")
+
+        for secret in secrets.values():
+            self.assertNotIn(secret, protected_text)
+        self.assertIn(SECRET_MARKER, protected_text)
 
 
 if __name__ == "__main__":

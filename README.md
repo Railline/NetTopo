@@ -30,6 +30,7 @@ l'utilisateur pour corriger et organiser la topologie.
 
 - découverte SNMP v2c et v3 sur une adresse, une plage ou une liste d'adresses ;
 - prise en charge de plusieurs profils SNMP dans une même topologie ;
+- actualisation ciblée et modification du profil SNMP depuis le menu contextuel d'un switch ;
 - durée maximale de collecte configurable par switch pour les équipements lents ;
 - détection des liaisons réseau par LLDP/CDP et des terminaux par table MAC ;
 - enrichissement IP par ARP et identification hors ligne des constructeurs OUI ;
@@ -39,6 +40,7 @@ l'utilisateur pour corriger et organiser la topologie.
 - monitoring asynchrone des états et débits des interfaces ;
 - rapport structuré des ajouts, suppressions et déplacements de raccordement ;
 - import et sauvegarde des projets au format JSON ;
+- export volontaire d'une copie JSON non chiffrée pour transfert sécurisé vers un collègue ;
 - export de la topologie en PNG/SVG et des inventaires en Excel ;
 - icônes personnalisables depuis le dossier `assets/icons`.
 - interface disponible en français et en anglais, modifiable sans redémarrage.
@@ -54,6 +56,11 @@ Windows DPAPI pour le compte Windows courant.
 Un projet transféré vers un autre compte ou un autre poste conserve sa topologie,
 mais les identifiants SNMP doivent être saisis à nouveau. Les fichiers de topologie
 réels sont volontairement exclus du dépôt par `.gitignore`.
+
+L'export JSON non chiffré est une commande distincte accompagnée d'un avertissement.
+Il contient les identifiants en clair et doit uniquement être transmis par un canal
+sécurisé. Dès que le destinataire l'ouvre puis l'enregistre dans NetTopo, les
+identifiants sont rechiffrés avec son propre compte Windows.
 
 ### Installation depuis les sources
 
@@ -115,6 +122,7 @@ and ARP enrichment while keeping the topology fully editable by the user.
 
 - SNMP v2c and v3 discovery for a single address, range, or address list;
 - multiple SNMP profiles within the same topology;
+- per-switch SNMP refresh and profile editing from the context menu;
 - configurable per-switch collection duration for slow devices;
 - network link discovery through LLDP/CDP and endpoint discovery through MAC tables;
 - ARP-based IP enrichment and offline OUI vendor identification;
@@ -124,6 +132,7 @@ and ARP enrichment while keeping the topology fully editable by the user.
 - asynchronous interface status and traffic monitoring;
 - structured reports for added, removed, and moved connections;
 - JSON project import and save;
+- explicit unencrypted JSON copy export for secure transfer to a colleague;
 - PNG/SVG topology exports and Excel inventory exports;
 - customizable icons from the `assets/icons` directory.
 - French and English interface switching without restarting the application.
@@ -138,6 +147,11 @@ plain text. NetTopo protects them with Windows DPAPI for the current Windows acc
 A project moved to another account or computer keeps its topology, but its SNMP
 credentials must be entered again. Real topology files are intentionally excluded
 from the repository through `.gitignore`.
+
+The unencrypted JSON export is a separate command with an explicit warning. It
+contains plaintext credentials and must only be transferred through a secure
+channel. Once the recipient opens and saves it in NetTopo, the credentials are
+encrypted again for their Windows account.
 
 ### Install from source
 

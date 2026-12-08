@@ -108,6 +108,7 @@ de raccordement. Ne joignez jamais de topologie de production non anonymisée.
 
 Les rapports de bug et propositions d'amélioration sont les bienvenus dans les
 issues GitHub. Pour une vulnérabilité, suivez la procédure de [`SECURITY.md`](SECURITY.md).
+Consultez le [guide de contribution](CONTRIBUTING.md#français) et le [code de conduite](CODE_OF_CONDUCT.fr.md).
 NetTopo est distribué sous licence [MIT](LICENSE).
 
 ---
@@ -200,3 +201,5 @@ Never attach a non-anonymized production topology.
 Bug reports and feature proposals are welcome through GitHub issues. For security
 vulnerabilities, follow [`SECURITY.md`](SECURITY.md). NetTopo is released under the
 [MIT License](LICENSE).
+
+See the [contributing guide](CONTRIBUTING.md#english) and the [code of conduct](CODE_OF_CONDUCT.md).

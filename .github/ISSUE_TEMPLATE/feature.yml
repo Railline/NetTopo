@@ -1,0 +1,32 @@
+name: "Proposer une amélioration / Feature request"
+description: "Proposer un changement à partir d’un cas d’usage fictif. / Suggest a change using a fictional use case."
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Cette issue est publique. Ne publiez aucune donnée privée, même dans le titre, les commentaires ou les pièces jointes.**
+        Pas de communauté ou de mot de passe SNMP, de clé, de nom de client/site, d’IP/MAC réelle ni de nom d’hôte interne. N’envoyez pas de projet de production (même chiffré), d’export, de journal brut ou de capture Wireshark. Utilisez des exemples fictifs.
+
+        **This issue is public. Do not post private data anywhere, including the title, comments or attachments.**
+        No SNMP communities or passwords, keys, customer/site names, real IP/MAC addresses, or internal hostnames. Do not attach production projects (even encrypted), exports, raw logs or packet captures. Use synthetic examples.
+
+        Vulnérabilité ? / Reporting a vulnerability? [Signalement privé / Private report](https://github.com/Railline/NetTopo/security/advisories/new).
+  - type: textarea
+    id: problem
+    attributes:
+      label: Quel problème rencontrez-vous ? / What problem are you trying to solve?
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Quel résultat faciliterait votre travail ? / What outcome would help?
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Confidentialité / Privacy
+      options:
+        - label: "J’ai vérifié que cette issue et ses pièces jointes ne contiennent aucune donnée privée. / I checked that this issue and its attachments contain no private data."
+          required: true

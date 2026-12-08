@@ -1,13 +1,19 @@
 import os
 import unittest
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtGui import QPainterPath
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QContextMenuEvent, QPainterPath
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QInputDialog, QMessageBox
 
 from lantopo.models import Link, Node, Topology
+from lantopo.i18n import role_label
 from lantopo.ui.canvas import TopologyScene
+from lantopo.ui.main_window import MainWindow
+from lantopo.ui.terminal_view import TerminalCanvasDialog
 
 
 class CanvasGeometryTests(unittest.TestCase):
@@ -59,6 +65,62 @@ class CanvasGeometryTests(unittest.TestCase):
 
         self.assertEqual(set(scene.node_items), {network.id})
         self.assertEqual(scene.link_items, {})
+
+    def test_group_type_menu_keeps_selection_and_refresh_respects_choice(self) -> None:
+        window = MainWindow()
+        self.addCleanup(window.close)
+        a = Node(name="A", x=0, ip="192.0.2.1")
+        b = Node(name="B", x=400)
+        c = Node(name="C", x=800)
+        link = Link(source=a.id, target=b.id)
+        window.topology = Topology(nodes=[a, b, c], links=[link])
+        window.scene.set_topology(window.topology)
+        window.show()
+        window.view.centerOn(window.scene.node_items[a.id])
+        self.app.processEvents()
+        for node in (a, b):
+            window.scene.node_items[node.id].setSelected(True)
+        view = window.view
+        point = view.mapFromScene(window.scene.node_items[a.id].sceneBoundingRect().center())
+        self.assertEqual(view.group_ids_at(point), {a.id, b.id})
+        outside = view.mapFromScene(window.scene.node_items[c.id].sceneBoundingRect().center())
+        self.assertFalse(view.group_ids_at(outside))
+        QTest.mousePress(view.viewport(), Qt.RightButton, pos=point)
+        self.assertEqual(view.selected_node_ids(), {a.id, b.id})
+        with patch("lantopo.ui.canvas.QMenu") as menu:
+            menu.return_value.exec.return_value = None
+            QTest.mouseRelease(view.viewport(), Qt.RightButton, pos=point)
+        event = QContextMenuEvent(QContextMenuEvent.Mouse, point, view.viewport().mapToGlobal(point))
+        with patch("lantopo.ui.canvas.QMenu") as menu:
+            menu.return_value.exec.return_value = menu.return_value.addAction.return_value
+            with patch.object(QInputDialog, "getItem", return_value=("", False)):
+                view.contextMenuEvent(event)
+                self.assertNotIn("classification_manual", a.metadata)
+            with patch.object(QInputDialog, "getItem", return_value=(role_label("endpoint"), True)):
+                view.contextMenuEvent(event)
+        self.assertEqual([(n.role, n.metadata["device_class"]) for n in (a, b)],
+                         [("endpoint", "terminal")] * 2)
+        self.assertEqual((c.role, a.x, b.x, window.topology.links), ("access", 0, 400, [link]))
+        with patch.object(QMessageBox, "information"):
+            window.perform_discovery_results(
+                [Node(ip=a.ip, model="updated", metadata={"device_class": "network"})], [], False)
+        self.assertEqual((a.role, a.metadata["device_class"], a.model), ("endpoint", "terminal", "updated"))
+
+    def test_terminal_group_edits_project_nodes_not_display_copies(self) -> None:
+        window = MainWindow()
+        self.addCleanup(window.close)
+        switch = Node(name="Switch")
+        terminals = [Node(name=n, role="endpoint") for n in ("A", "B")]
+        window.topology = Topology(nodes=[switch, *terminals], links=[
+            Link(source=switch.id, target=n.id) for n in terminals])
+        window.scene.set_topology(window.topology)
+        dialog = TerminalCanvasDialog(window.topology, switch, window, edit_group=window.edit_group_type)
+        self.addCleanup(dialog.close)
+        with patch.object(QInputDialog, "getItem", return_value=(role_label("access"), True)):
+            dialog.view.on_group_edit({n.id for n in terminals})
+        self.assertEqual([n.role for n in terminals], ["access", "access"])
+        self.assertEqual(dialog.table.rowCount(), 0)
+        self.assertEqual(set(dialog.scene.node_items), {switch.id})
 
     def test_labels_from_the_same_short_link_do_not_overlap(self) -> None:
         source = Node(id="source", x=0, y=0, metadata={"device_class": "network"})

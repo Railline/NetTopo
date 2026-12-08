@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from math import atan2, degrees, hypot
 
-from PySide6.QtCore import QPoint, QPointF, QRectF, QTimer, Qt
+from PySide6.QtCore import QPoint, QPointF, QRectF, QSignalBlocker, QTimer, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtSvgWidgets import QGraphicsSvgItem
 from PySide6.QtWidgets import (
@@ -20,8 +20,10 @@ from PySide6.QtWidgets import (
 from lantopo.assets import resolve_icon_path
 from lantopo.i18n import role_label, tr
 from lantopo.link_style import speed_color
-from lantopo.models import Link, Node, Topology, node_ip_text
+from lantopo.models import Link, Node, Topology, class_for_role, node_ip_text
+from lantopo.vlans import Layers, observation_index, port_vlans
 from lantopo.oui import normalize_mac, vendor_for_mac
+from lantopo.ports import port_key
 from lantopo.snmp_discovery import decode_snmp_identifier, decode_snmp_text
 
 
@@ -207,11 +209,26 @@ class NodeItem(QGraphicsItem):
 
 
 class LinkItem(QGraphicsPathItem):
-    def __init__(self, link: Link, source: NodeItem, target: NodeItem) -> None:
+    def __init__(self, link: Link, source: NodeItem, target: NodeItem, layers=Layers(), observations=None) -> None:
         super().__init__()
         self.link = link
         self.source = source
         self.target = target
+        self.layers = layers
+        ends = [(source.node, link.source_port), (target.node, link.target_port)]
+        groups = [port_vlans(node, port) for node, port in ends]
+        self.trunk = any(len(g) > 1 and "tagged" in g.values() for g in groups)
+        known = [set(g) for g in groups if g]
+        self.vids = set.intersection(*known) if known else set()
+        for i, (node, _) in enumerate(ends):
+            if node_device_class(node) == "terminal":
+                switch, port = ends[1-i]
+                index = observations.get(switch.id, {}) if observations is not None else observation_index(switch)
+                self.vids = index.get((node_mac_address(node).upper(), port_key(port)), set())
+                self.trunk = False
+        self.setToolTip("\n".join(f"{n.name} · {p or '?'}: " +
+                        (", ".join(f"{v} ({tr({'tagged': 'tagué', 'untagged': 'non tagué', 'member': 'membre'}.get(kind, kind))})" for v, kind in g.items()) or tr("VLAN inconnu"))
+                        for (n, p), g in zip(ends, groups)))
         self.source_label = self._make_label()
         self.target_label = self._make_label()
         self.speed_label = self._make_label()
@@ -236,13 +253,25 @@ class LinkItem(QGraphicsPathItem):
         if self.link.metadata.get("offline"):
             self.setPen(QPen(QColor("#e05260"), 3, Qt.DashLine))
         else:
-            self.setPen(QPen(QColor(speed_color(self.link.speed)), 3))
-        self.source_label.setPlainText(decode_snmp_identifier(self.link.source_port))
-        self.target_label.setPlainText(decode_snmp_identifier(self.link.target_port))
+            color = speed_color(self.link.speed) if self.layers.mode == "speed" else "#84939e"
+            if self.layers.mode == "vlan" and self.vids and (
+                not self.layers.vlan or self.layers.vlan in self.vids
+            ):
+                color = self.layers.accent
+            self.setPen(QPen(QColor(color), 3))
+        self.source_label.setPlainText(decode_snmp_identifier(self.link.source_port) if self.layers.ports else "")
+        self.target_label.setPlainText(decode_snmp_identifier(self.link.target_port) if self.layers.ports else "")
         self.speed_label.setPlainText("")
         traffic = str(self.link.metadata.get("traffic", ""))
-        if traffic:
-            self.speed_label.setPlainText(traffic)
+        badges = []
+        if self.layers.trunks and self.trunk:
+            badges.append("Trunk")
+        if self.layers.mode == "vlan":
+            badges.append("VLAN " + ", ".join(sorted(self.vids, key=int)) if 0 < len(self.vids) <= 3
+                          else f"{len(self.vids)} VLAN" if self.vids else tr("VLAN inconnu"))
+        if traffic and self.layers.traffic:
+            badges.append(traffic)
+        self.speed_label.setPlainText(" · ".join(badges))
         normal_offset = max(
             16.0,
             (self.source_label.boundingRect().height() + self.target_label.boundingRect().height()) / 4 + 5.0,
@@ -305,6 +334,8 @@ class TopologyScene(QGraphicsScene):
         self.base_rect = QRectF(-2500, -1800, 5000, 3600)
         self.setSceneRect(self.base_rect)
         self.topology = Topology()
+        self.layers = Layers()
+        self.observations = {}
         self.node_items: dict[str, NodeItem] = {}
         self.link_items: dict[str, LinkItem] = {}
         self.show_network = True
@@ -313,8 +344,11 @@ class TopologyScene(QGraphicsScene):
         self.alignment_guides: tuple[float | None, float | None] = (None, None)
 
     def set_topology(self, topology: Topology) -> None:
+        selected = ({item.node.id for item in self.selectedItems() if isinstance(item, NodeItem)}
+                    if topology is self.topology else set())
         self.clear()
         self.topology = topology
+        self.observations = {n.id: observation_index(n) for n in topology.nodes}
         self.node_items.clear()
         self.link_items.clear()
         for node in topology.nodes:
@@ -322,6 +356,11 @@ class TopologyScene(QGraphicsScene):
                 self.add_node_item(node)
         for link in topology.links:
             self.add_link_item(link)
+        if selected:
+            with QSignalBlocker(self):
+                for node_id in selected & self.node_items.keys():
+                    self.node_items[node_id].setSelected(True)
+            self.selectionChanged.emit()
         self.expand_to_items()
 
     def add_node_item(self, node: Node) -> NodeItem:
@@ -336,13 +375,19 @@ class TopologyScene(QGraphicsScene):
         target = self.node_items.get(link.target)
         if not source or not target:
             return None
-        item = LinkItem(link, source, target)
+        item = LinkItem(link, source, target, self.layers, self.observations)
         self.link_items[link.id] = item
         self.addItem(item)
         return item
 
     def refresh(self) -> None:
         self.set_topology(self.topology)
+
+    def set_layers(self, layers: Layers) -> None:
+        self.layers = layers
+        for item in self.link_items.values():
+            item.layers = layers
+            item.refresh()
 
     def refresh_nodes(self, node_ids: set[str] | frozenset[str]) -> None:
         if not node_ids:
@@ -511,11 +556,7 @@ def node_device_class(node: Node) -> str:
     value = str(node.metadata.get("device_class", "")).lower()
     if value in {"network", "terminal"}:
         return value
-    if node.role in {"access", "distribution", "core", "router", "firewall"}:
-        return "network"
-    if node.role in {"endpoint", "server"}:
-        return "terminal"
-    return "unknown"
+    return class_for_role(node.role)
 
 
 def node_mac_address(node: Node) -> str:
@@ -593,6 +634,7 @@ class TopologyView(QGraphicsView):
         self.on_node_double_clicked: Callable[[Node], None] | None = None
         self.on_node_raw_details: Callable[[Node], None] | None = None
         self.on_node_edit: Callable[[Node], None] | None = None
+        self.on_group_edit: Callable[[set[str]], object] | None = None
         self.on_node_delete: Callable[[Node], None] | None = None
         self.on_node_terminals: Callable[[Node], None] | None = None
         self.on_node_refresh: Callable[[Node], None] | None = None
@@ -614,6 +656,9 @@ class TopologyView(QGraphicsView):
         self.scale(factor, factor)
 
     def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.RightButton and self.group_ids_at(event.position().toPoint()):
+            event.accept()
+            return
         if event.button() == Qt.MiddleButton:
             self._middle_pan_active = True
             self._middle_pan_pos = event.position().toPoint()
@@ -662,7 +707,31 @@ class TopologyView(QGraphicsView):
             return
         super().mouseDoubleClickEvent(event)
 
+    def selected_node_ids(self) -> set[str]:
+        return {item.node.id for item in self.scene().selectedItems()
+                if isinstance(item, NodeItem) and item.isVisible()}
+
+    def group_ids_at(self, pos: QPoint) -> set[str]:
+        if not self.on_group_edit:
+            return set()
+        selected = self.selected_node_ids()
+        if len(selected) > 1:
+            item = self.itemAt(pos)
+            while item and not isinstance(item, NodeItem):
+                item = item.parentItem()
+            if isinstance(item, NodeItem) and item.node.id in selected:
+                return selected
+        return set()
+
     def contextMenuEvent(self, event) -> None:
+        selected = self.group_ids_at(event.pos())
+        if selected and self.on_group_edit:
+            menu = QMenu(self)
+            edit = menu.addAction(tr("Modifier le type de {count} équipements...", count=len(selected)))
+            if menu.exec(event.globalPos()) == edit:
+                self.on_group_edit(selected)
+            event.accept()
+            return
         item = self.itemAt(event.pos())
         while item and not isinstance(item, NodeItem):
             item = item.parentItem()

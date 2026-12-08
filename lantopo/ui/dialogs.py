@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
 
 from lantopo.assets import cache_icon_url, icon_label, list_icons
 from lantopo.i18n import DEVICE_CLASS_LABELS, ROLE_LABELS, device_class_label, role_label, tr
-from lantopo.models import Link, Node, Topology, node_ip_text
+from lantopo.models import Link, Node, Topology, class_for_role, node_ip_text
 from lantopo.oui import normalize_mac, vendor_for_mac
 
 
@@ -96,8 +96,11 @@ class NodeDialog(QDialog):
             self.device_class.addItem(device_class_label(value), value)
         current_class = str(self.node.metadata.get("device_class", "")).lower()
         if current_class not in {"network", "terminal", "unknown"}:
-            current_class = "network" if self.node.role in {"access", "distribution", "core", "router", "firewall"} else "unknown"
+            current_class = class_for_role(self.node.role)
         self.device_class.setCurrentIndex(self.device_class.findData(current_class))
+        self.initial_classification = (self.role.currentData(), current_class) if node else None
+        self.role.currentIndexChanged.connect(self.sync_class_to_role)
+        self.device_class.currentIndexChanged.connect(self.sync_role_to_class)
         self.icon = QComboBox()
         self.icon.setEditable(True)
         self.icon.addItem(tr("Aucune"), "")
@@ -147,6 +150,16 @@ class NodeDialog(QDialog):
         if path:
             self.icon.setCurrentText(path)
 
+    def sync_class_to_role(self) -> None:
+        category = class_for_role(self.role.currentData())
+        self.device_class.setCurrentIndex(self.device_class.findData(category))
+
+    def sync_role_to_class(self) -> None:
+        category = self.device_class.currentData()
+        if class_for_role(self.role.currentData()) != category:
+            role = {"network": "access", "terminal": "endpoint", "unknown": "other"}[category]
+            self.role.setCurrentIndex(self.role.findData(role))
+
     def get_node(self) -> Node:
         self.node.name = self.name.text().strip() or "Switch"
         self.node.ip = self.ip.text().strip()
@@ -154,13 +167,14 @@ class NodeDialog(QDialog):
         self.node.serial = self.serial.text().strip()
         self.node.location = self.location.text().strip()
         self.node.role = str(self.role.currentData())
-        self.node.metadata["device_class"] = str(self.device_class.currentData())
-        self.node.metadata["classification_manual"] = True
+        if (self.node.role, self.device_class.currentData()) != self.initial_classification:
+            self.node.metadata["device_class"] = str(self.device_class.currentData())
+            self.node.metadata["classification_manual"] = True
         current_data = self.icon.currentData()
         current_text = self.icon.currentText().strip()
         if current_data:
             self.node.icon = str(current_data).strip()
-        elif current_text and current_text != "Aucune":
+        elif current_text and current_text != tr("Aucune"):
             self.node.icon = current_text
             if urlparse(current_text).scheme in {"http", "https"}:
                 cache_icon_url(current_text)
@@ -476,7 +490,10 @@ class NodeDetailsDialog(QDialog):
             for column, value in enumerate(values):
                 table.setItem(row, column, QTableWidgetItem(str(value)))
         table.resizeColumnsToContents()
-        return _table_tab(table)
+        tab = _table_tab(table)
+        if node.metadata.get("mac_table_complete") is False:
+            tab.layout().insertWidget(0, QLabel(tr("Lecture MAC incomplète ou vide : ces données ne confirment pas une absence.")))
+        return tab
 
 
 def _table_tab(table: QTableWidget) -> QWidget:

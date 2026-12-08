@@ -9,6 +9,14 @@ def new_id(prefix: str) -> str:
     return f"{prefix}-{uuid4().hex[:10]}"
 
 
+def class_for_role(role: str) -> str:
+    if role in {"access", "distribution", "core", "router", "firewall"}:
+        return "network"
+    if role in {"endpoint", "server"}:
+        return "terminal"
+    return "unknown"
+
+
 @dataclass
 class Interface:
     name: str

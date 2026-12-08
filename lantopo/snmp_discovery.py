@@ -7,9 +7,10 @@ import re
 from typing import Any, Callable
 
 from lantopo.i18n import tr
-from lantopo.models import Link, Node, Topology
+from lantopo.models import Link, Node, Topology, class_for_role
 from lantopo.oui import normalize_mac, vendor_for_mac
 from lantopo.ports import port_key
+from lantopo.vlans import EGRESS, UNTAGGED, VLAN_FDB, VLAN_NAME, vlan_inventory
 
 
 SYS_DESCR = "1.3.6.1.2.1.1.1.0"
@@ -76,6 +77,35 @@ def _discovery_target_budget(config: SnmpConfig) -> float:
     return max(60.0, min(7200.0, float(config.target_timeout)))
 
 
+class _DiscoverySession:
+    """Keep USM rediscovery local to one target and one collection deadline."""
+
+    def __init__(self, factory, version, cancelled):
+        self.factory = factory
+        self.engine = factory()
+        self.v3 = version == "v3"
+        self.reopened = False
+        self.cancelled = cancelled
+
+    def close(self):
+        if close := getattr(self.engine, "close_dispatcher", None):
+            close()
+
+    def resync(self, indication):
+        if not indication or not self.v3 or self.cancelled():
+            return False
+        if type(indication).__name__ != "NotInTimeWindow" and str(indication).casefold() not in {
+            "notintimewindow", "snmp message timing parameters not in windows of trust"
+        }:
+            return False
+        if self.reopened:
+            raise RuntimeError(tr("Fenêtre SNMPv3 invalide : vérifiez les compteurs engineBoots/engineTime du switch."))
+        self.reopened = True
+        self.close()
+        self.engine = self.factory()
+        return True
+
+
 def describe_snmp_error(error: object) -> str:
     """Return a useful message even when PySNMP exposes an empty error object."""
     message = str(error).strip()
@@ -122,6 +152,7 @@ def discover(
             UdpTransportTarget,
             UsmUserData,
             bulk_walk_cmd,
+            walk_cmd,
             get_cmd,
             usm3DESEDEPrivProtocol,
             usmAesCfb128Protocol,
@@ -143,6 +174,7 @@ def discover(
     nodes: list[Node] = []
     errors: list[str] = []
     walk_cache: dict[tuple[Any, str], dict[tuple[int, ...], str]] = {}
+    incomplete_columns: set[tuple[Any, str]] = set()
 
     def should_cancel() -> bool:
         return bool(cancelled and cancelled())
@@ -196,12 +228,19 @@ def discover(
         root_parts = tuple(int(part) for part in root.split("."))
         return oid_parts[len(root_parts):]
 
+    async def session_get(session, *args):
+        while True:
+            response = await get_cmd(session.engine, *args)
+            if not session.resync(response[0]):
+                return response
+
     async def walk_oid(
         engine: Any,
         auth: Any,
         transport: Any,
         root: str,
         max_rows: int = 5000,
+        single_step: bool = False,
     ) -> dict[tuple[int, ...], str]:
         cache_key = (engine, root)
         cached = walk_cache.get(cache_key)
@@ -211,41 +250,63 @@ def discover(
         previous_oid: tuple[int, ...] | None = None
         max_repetitions = 25
         max_calls = max(2, (max_rows + max_repetitions - 1) // max_repetitions + 2)
-        responses = bulk_walk_cmd(
-            engine,
+        max_calls = min(max_rows + 1, 512) if single_step else max_calls
+        walk = walk_cmd if single_step else bulk_walk_cmd
+        responses = walk(
+            engine.engine,
             auth,
             transport,
             ContextData(),
-            0,
-            max_repetitions,
+            *(() if single_step else (0, max_repetitions)),
             ObjectType(ObjectIdentity(root)),
             lexicographicMode=False,
             lookupMib=False,
             maxCalls=max_calls,
         )
+        calls = 0
         async for error_indication, error_status, _error_index, var_binds in responses:
+            calls += 1
             if should_cancel():
+                incomplete_columns.add(cache_key)
                 walk_cache[cache_key] = values
                 return values
             if error_indication or error_status:
+                if engine.resync(error_indication):
+                    # Discard partial rows and restart this column, not the entire scan.
+                    return await walk_oid(engine, auth, transport, root, max_rows, single_step)
+                if not single_step and root in {DOT1D_TP_FDB_PORT, DOT1Q_TP_FDB_PORT}:
+                    return await walk_oid(engine, auth, transport, root, max_rows, True)
+                incomplete_columns.add(cache_key)
                 break
             for oid, value in var_binds:
                 oid_tuple = tuple(int(part) for part in tuple(oid))
                 if previous_oid is not None and oid_tuple <= previous_oid:
+                    if not single_step and root in {DOT1D_TP_FDB_PORT, DOT1Q_TP_FDB_PORT}:
+                        return await walk_oid(engine, auth, transport, root, max_rows, True)
+                    incomplete_columns.add(cache_key)
                     walk_cache[cache_key] = values
                     return values
                 previous_oid = oid_tuple
                 if not oid_startswith(oid, root):
                     walk_cache[cache_key] = values
                     return values
-                values[oid_suffix(oid, root)] = value.prettyPrint()
+                values[oid_suffix(oid, root)] = (
+                    value.asOctets().hex() if root in {EGRESS, UNTAGGED} else value.prettyPrint()
+                )
                 if len(values) >= max_rows:
+                    incomplete_columns.add(cache_key)
                     walk_cache[cache_key] = values
                     return values
+        if calls >= max_calls:
+            incomplete_columns.add(cache_key)
         walk_cache[cache_key] = values
         return values
 
-    async def query_lldp_neighbors(engine: Any, auth: Any, transport: Any) -> list[dict[str, str]]:
+    async def query_lldp_neighbors(
+        engine: Any,
+        auth: Any,
+        transport: Any,
+    ) -> tuple[list[dict[str, str]], str]:
         interface_speeds = await query_interface_speeds(engine, auth, transport)
         local_port_ids = await walk_oid(engine, auth, transport, LLDP_LOC_PORT_ID)
         local_port_descs = await walk_oid(engine, auth, transport, LLDP_LOC_PORT_DESC)
@@ -287,7 +348,21 @@ def discover(
                     "speed": speed,
                 }
             )
-        return neighbors
+        has_local_table = bool(local_port_ids or local_port_descs)
+        has_remote_table = bool(
+            rem_chassis_ids
+            or rem_names
+            or rem_caps
+            or rem_ports
+            or rem_port_descs
+        )
+        if has_remote_table:
+            mib_status = "available"
+        elif has_local_table:
+            mib_status = "available-empty"
+        else:
+            mib_status = "unavailable"
+        return neighbors, mib_status
 
     async def query_cdp_neighbors(engine: Any, auth: Any, transport: Any) -> list[dict[str, str]]:
         interface_speeds = await query_interface_speeds(engine, auth, transport)
@@ -318,10 +393,16 @@ def discover(
             )
         return neighbors
 
-    async def query_mac_table(engine: Any, auth: Any, transport: Any) -> list[dict[str, str]]:
+    async def query_mac_table(engine: Any, auth: Any, transport: Any, metadata: dict) -> list[dict[str, str]]:
         if_names = await walk_oid(engine, auth, transport, IF_NAME)
         if_descrs = await walk_oid(engine, auth, transport, IF_DESCR)
         bridge_to_if = await walk_oid(engine, auth, transport, DOT1D_BASE_PORT_IF_INDEX)
+        port_names = {str(k[-1]): if_names.get((int(v),)) or if_descrs.get((int(v),)) or str(k[-1])
+                      for k, v in bridge_to_if.items() if k and v.isdigit()}
+        tables = [await walk_oid(engine, auth, transport, oid)
+                  for oid in (VLAN_NAME, VLAN_FDB, EGRESS, UNTAGGED)]
+        catalog, ports, fdb = vlan_inventory(*tables, port_names)
+        metadata.update(vlan_catalog=catalog, vlan_ports=ports)
         fdb_addresses = await walk_oid(engine, auth, transport, DOT1D_TP_FDB_ADDRESS)
         fdb_ports = await walk_oid(engine, auth, transport, DOT1D_TP_FDB_PORT)
         fdb_statuses = await walk_oid(engine, auth, transport, DOT1D_TP_FDB_STATUS)
@@ -354,7 +435,7 @@ def discover(
         for index, bridge_port in q_fdb_ports.items():
             if len(index) < 7:
                 continue
-            vlan = str(index[0])
+            vlan = fdb.get(str(index[0]), "")
             mac = ":".join(f"{part:02X}" for part in index[-6:])
             if_index = bridge_to_if.get((int(bridge_port),), "") if bridge_port.isdigit() else ""
             if_tuple = (int(if_index),) if if_index.isdigit() else ()
@@ -372,6 +453,11 @@ def discover(
                     "status": q_fdb_statuses.get(index, ""),
                 }
             )
+        metadata["mac_table_complete"] = (
+            any(row["port"] not in {"", "0"} for row in table)
+            and all((engine, root) not in incomplete_columns for root in
+                    (DOT1D_TP_FDB_PORT, DOT1Q_TP_FDB_PORT))
+        )
         return table
 
     async def query_arp_table(engine: Any, auth: Any, transport: Any) -> dict[str, str]:
@@ -400,7 +486,7 @@ def discover(
         return ""
 
     async def get_scalar(engine: Any, auth: Any, transport: Any, oid: str) -> str:
-        error_indication, error_status, _error_index, var_binds = await get_cmd(
+        error_indication, error_status, _error_index, var_binds = await session_get(
             engine,
             auth,
             transport,
@@ -440,7 +526,7 @@ def discover(
                 index_map[_port_key(descr)] = str(index[-1])
         return index_map
 
-    async def query_target(ip: str) -> None:
+    async def query_target(ip: str, engine: _DiscoverySession) -> None:
         if should_cancel():
             return
         auth = auth_data()
@@ -449,8 +535,7 @@ def discover(
             timeout=config.timeout,
             retries=1,
         )
-        engine = SnmpEngine()
-        error_indication, error_status, _error_index, var_binds = await get_cmd(
+        error_indication, error_status, _error_index, var_binds = await session_get(
             engine,
             auth,
             transport,
@@ -477,6 +562,7 @@ def discover(
             "snmp_sys_name": name,
             "snmp_profile": config.profile(),
             "snmp_collection_complete": False,
+            "mac_table_complete": False,
             "snmp_collection_stage": "system",
         }
         node = Node(
@@ -512,11 +598,12 @@ def discover(
         if should_cancel():
             return
 
-        lldp_neighbors = await query_lldp_neighbors(engine, auth, transport)
+        lldp_neighbors, lldp_mib_status = await query_lldp_neighbors(engine, auth, transport)
         metadata.update(
             {
                 "lldp_neighbors": lldp_neighbors,
                 "lldp_neighbor_count": len(lldp_neighbors),
+                "lldp_mib_status": lldp_mib_status,
                 "snmp_collection_stage": "lldp",
             }
         )
@@ -537,7 +624,7 @@ def discover(
         metadata.update({"arp_table": arp_table, "snmp_collection_stage": "arp"})
         if should_cancel():
             return
-        mac_table = await query_mac_table(engine, auth, transport)
+        mac_table = await query_mac_table(engine, auth, transport, metadata)
         for row in mac_table:
             mac = str(row.get("mac", "")).upper()
             if mac in arp_table:
@@ -568,7 +655,11 @@ def discover(
                 try:
                     target_budget = _discovery_target_budget(config)
                     async with asyncio.timeout(target_budget):
-                        await query_target(target)
+                        session = _DiscoverySession(SnmpEngine, config.version, should_cancel)
+                        try:
+                            await query_target(target, session)
+                        finally:
+                            session.close()
                 except TimeoutError:
                     partial = next((node for node in nodes if node.ip == target), None)
                     if partial is not None:
@@ -810,7 +901,7 @@ def build_mac_endpoint_nodes(topology: Topology, max_macs_per_edge_port: int = 3
     new_links: list[Link] = []
 
     for source in list(topology.nodes):
-        if node_device_class_value(source) != "network":
+        if node_device_class_value(source) != "network" or not usable_mac_snapshot(source):
             continue
         mac_table = source.metadata.get("mac_table", [])
         if not isinstance(mac_table, list):
@@ -858,11 +949,75 @@ def build_mac_endpoint_nodes(topology: Topology, max_macs_per_edge_port: int = 3
                     target_port="",
                     speed=str(row.get("speed", "")) or _speed_for_port(source, port),
                     protocol="mac-table",
-                    metadata={"edge_inferred": True},
+                    metadata={"edge_inferred": True, "evidence_mac": mac},
                 )
             )
             existing_pairs.add(pair)
     return new_links
+
+
+def build_mac_network_links(
+    topology: Topology,
+    source_node_ids: set[str] | None = None,
+) -> list[Link]:
+    """Infer only unambiguous switch links from BRIDGE/Q-BRIDGE forwarding data."""
+    candidates = _network_mac_candidates_by_port(topology)
+    existing_pairs = {
+        frozenset((link.source, link.target))
+        for link in topology.links
+        if link.source and link.target
+    }
+    occupied_ports = _network_link_ports(topology)
+    new_links: list[Link] = []
+
+    for (source_id, port_key), targets in candidates.items():
+        if source_node_ids is not None and source_id not in source_node_ids:
+            continue
+        if len(targets) != 1 or port_key in occupied_ports.get(source_id, set()):
+            continue
+        target_id, evidence = next(iter(targets.items()))
+        pair = frozenset((source_id, target_id))
+        if pair in existing_pairs:
+            continue
+        source = topology.node_by_id(source_id)
+        target = topology.node_by_id(target_id)
+        if not source or not target:
+            continue
+        port = str(evidence.get("port", ""))
+        mac = normalize_mac(str(evidence.get("mac", ""))).upper()
+        new_links.append(
+            Link(
+                source=source.id,
+                target=target.id,
+                source_port=port,
+                target_port="",
+                speed=str(evidence.get("speed", "")) or _speed_for_port(source, port),
+                protocol="mac-table",
+                metadata={
+                    "network_inferred": True,
+                    "fallback_source": "bridge-mib",
+                    "evidence_mac": mac,
+                },
+            )
+        )
+        existing_pairs.add(pair)
+        occupied_ports.setdefault(source_id, set()).add(port_key)
+    return new_links
+
+
+def usable_mac_snapshot(node: Node) -> bool:
+    rows = node.metadata.get("mac_table")
+    return (node.metadata.get("mac_table_complete") is not False
+            and node.metadata.get("snmp_collection_complete") is not False
+            and isinstance(rows, list) and bool(rows))
+
+
+def link_observed_mac(link: Link, target: Node) -> str:
+    for value in (link.metadata.get("evidence_mac"), link.target_port,
+                  target.metadata.get("mac_address"), target.name):
+        if mac := normalize_mac(str(value or "")):
+            return mac
+    return ""
 
 
 def prune_mac_table_links(
@@ -878,21 +1033,33 @@ def prune_mac_table_links(
         for link in topology.links
         if link.protocol in {"lldp", "cdp"} and link.source and link.target
     }
+    network_candidates = (
+        _network_mac_candidates_by_port(topology)
+        if validate_current_table
+        else {}
+    )
     before = len(topology.links)
     retained: list[Link] = []
     for link in topology.links:
         if link.protocol != "mac-table":
             retained.append(link)
             continue
+        source = topology.node_by_id(link.source)
+        network_inferred = bool(link.metadata.get("network_inferred"))
         source_port = _port_key(link.source_port)
         pair = frozenset((link.source, link.target))
         if pair in discovery_pairs:
             continue
-        if source_port in network_link_ports.get(link.source, set()):
+        if not network_inferred and source_port in network_link_ports.get(link.source, set()):
             continue
-        if port_mac_counts.get((link.source, source_port), 0) > max_macs_per_edge_port:
+        if source and not usable_mac_snapshot(source):
+            retained.append(link)
             continue
-        source = topology.node_by_id(link.source)
+        if (
+            not network_inferred
+            and port_mac_counts.get((link.source, source_port), 0) > max_macs_per_edge_port
+        ):
+            continue
         target = topology.node_by_id(link.target)
         can_validate_source = (
             validate_current_table
@@ -903,15 +1070,28 @@ def prune_mac_table_links(
         )
         if can_validate_source:
             mac_table = source.metadata.get("mac_table")
-            target_mac = normalize_mac(str(target.metadata.get("mac_address", ""))).upper()
+            target_mac = link_observed_mac(link, target)
             if isinstance(mac_table, list) and target_mac:
-                matching_rows = [
+                rows = [
                     row for row in mac_table
                     if isinstance(row, dict)
                     and normalize_mac(str(row.get("mac", ""))).upper() == target_mac
-                    and _port_key(str(row.get("port", ""))) == source_port
                 ]
-                if not matching_rows:
+                if not rows and link.metadata.get("mac_missing_scans", 0) < 2:
+                    retained.append(link)
+                    continue
+                ports = {_port_key(str(row.get("port", ""))) for row in rows}
+                if rows and ports & {"", "0"} and source_port not in ports:
+                    retained.append(link)
+                    continue
+                if source_port not in ports:
+                    continue
+            if network_inferred:
+                candidates = network_candidates.get(
+                    (source.id, source_port),
+                    {},
+                )
+                if set(candidates) != {target.id}:
                     continue
         # A MAC or IP identifies the endpoint; it is not a physical remote port.
         link.target_port = ""
@@ -973,13 +1153,52 @@ def _mac_count_by_switch_port(topology: Topology) -> dict[tuple[str, str], int]:
     return {key: len(value) for key, value in counts.items()}
 
 
+def _network_mac_candidates_by_port(
+    topology: Topology,
+) -> dict[tuple[str, str], dict[str, dict[str, object]]]:
+    network_nodes_by_mac = {
+        normalize_mac(str(node.metadata.get("mac_address", ""))).upper(): node
+        for node in topology.nodes
+        if node_device_class_value(node) == "network"
+        and normalize_mac(str(node.metadata.get("mac_address", "")))
+    }
+    candidates: dict[tuple[str, str], dict[str, dict[str, object]]] = {}
+    for source in topology.nodes:
+        if node_device_class_value(source) != "network" or not usable_mac_snapshot(source):
+            continue
+        source_mac = normalize_mac(str(source.metadata.get("mac_address", ""))).upper()
+        mac_table = source.metadata.get("mac_table", [])
+        if not isinstance(mac_table, list):
+            continue
+        for row in mac_table:
+            if not isinstance(row, dict):
+                continue
+            mac = normalize_mac(str(row.get("mac", ""))).upper()
+            port = _port_key(str(row.get("port", "")))
+            target = network_nodes_by_mac.get(mac)
+            if not target or target.id == source.id or mac == source_mac or not port:
+                continue
+            candidates.setdefault((source.id, port), {}).setdefault(target.id, row)
+    return candidates
+
+
 def _network_link_ports(topology: Topology) -> dict[str, set[str]]:
     ports: dict[str, set[str]] = {}
     for link in topology.links:
-        if link.protocol not in {"lldp", "cdp"}:
-            continue
         source = topology.node_by_id(link.source)
         target = topology.node_by_id(link.target)
+        is_network_link = bool(
+            source
+            and target
+            and node_device_class_value(source) == "network"
+            and node_device_class_value(target) == "network"
+            and (
+                link.protocol in {"lldp", "cdp"}
+                or bool(link.metadata.get("network_inferred"))
+            )
+        )
+        if not is_network_link:
+            continue
         if source and node_device_class_value(source) == "network" and link.source_port:
             ports.setdefault(source.id, set()).add(_port_key(link.source_port))
         if target and node_device_class_value(target) == "network" and link.target_port:
@@ -991,11 +1210,7 @@ def node_device_class_value(node: Node) -> str:
     value = str(node.metadata.get("device_class", "")).lower()
     if value:
         return value
-    if node.role in {"access", "distribution", "core", "router", "firewall"}:
-        return "network"
-    if node.role in {"endpoint", "server"}:
-        return "terminal"
-    return "unknown"
+    return class_for_role(node.role)
 
 
 def replace_node_snmp_profile(existing: Node, discovered: Node) -> bool:

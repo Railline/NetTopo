@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from collections import defaultdict
+from collections.abc import Callable
 from ipaddress import ip_address
 
 from PySide6.QtCore import QTimer, Qt
@@ -11,6 +12,8 @@ from lantopo.layout import auto_layout
 from lantopo.i18n import tr
 from lantopo.models import Link, Node, Topology, node_ip_text
 from lantopo.oui import vendor_for_mac
+from lantopo.ports import port_key
+from lantopo.vlans import observation_index
 from lantopo.ui.canvas import TopologyScene, TopologyView, node_device_class, node_mac_address
 
 
@@ -22,11 +25,13 @@ class TerminalCanvasDialog(QDialog):
         parent=None,
         initial_query: str = "",
         blink_node_id: str = "",
+        edit_group: Callable[[set[str]], bool] | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle(tr("Terminaux connectés à {name}", name=switch.name))
         self.resize(1100, 760)
         self.switch = switch
+        self.observations = observation_index(switch)
         self.source_topology = topology
         self.source_nodes_by_id = {node.id: node for node in topology.nodes}
         self.mac_rows_by_mac, self.mac_rows_by_port = self._build_mac_table_indexes()
@@ -35,8 +40,18 @@ class TerminalCanvasDialog(QDialog):
         self.search.setPlaceholderText(tr("Rechercher par MAC, OUI, IP ou nom..."))
         self.table = QTableWidget()
         self.scene = TopologyScene()
+        if hasattr(parent, "scene"):
+            self.scene.layers = parent.scene.layers
         self.view = TopologyView(self.scene)
         self.view.on_node_double_clicked = None
+        if edit_group:
+            def reclassify(ids: set[str]) -> None:
+                if edit_group(ids):
+                    if node_device_class(self.switch) != "network":
+                        self.accept()
+                    else:
+                        self.apply_search(self.search.text())
+            self.view.on_group_edit = reclassify
 
         layout = QVBoxLayout(self)
         layout.addWidget(self.search)
@@ -88,6 +103,10 @@ class TerminalCanvasDialog(QDialog):
                 continue
             terminal_copy = deepcopy(terminal)
             self._enrich_terminal(terminal_copy, link, source_port)
+            vids = self.observations.get((node_mac_address(terminal_copy).upper(), port_key(source_port)), set())
+            if self.scene.layers.vlan and self.scene.layers.vlan not in vids and terminal.id != self.blink_node_id:
+                continue
+            terminal_copy.metadata["observed_vlans"] = ", ".join(sorted(vids, key=int))
             if query and not self._matches(terminal_copy, query):
                 continue
             terminal_copy.x = 420 + (len(nodes) % 5) * 230
@@ -119,8 +138,8 @@ class TerminalCanvasDialog(QDialog):
             if node_device_class(node) == "terminal"
         ]
         self.table.setRowCount(len(terminals))
-        self.table.setColumnCount(5)
-        self.table.setHorizontalHeaderLabels([tr("Nom"), "IP", "MAC", "OUI", tr("Port du switch")])
+        self.table.setColumnCount(6)
+        self.table.setHorizontalHeaderLabels([tr("Nom"), "IP", "MAC", "OUI", tr("Port du switch"), "VLAN"])
         for row, node in enumerate(terminals):
             values = [
                 node.name,
@@ -128,6 +147,7 @@ class TerminalCanvasDialog(QDialog):
                 node_mac_address(node) or "-",
                 self._vendor(node) or "-",
                 str(node.metadata.get("switch_port", "")) or "-",
+                node.metadata.get("observed_vlans") or tr("VLAN inconnu"),
             ]
             for column, value in enumerate(values):
                 item = QTableWidgetItem(value)

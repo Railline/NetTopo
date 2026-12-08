@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from lantopo.snmp_discovery import (
+    DOT1Q_TP_FDB_PORT,
     SnmpConfig,
     _discovery_target_budget,
     describe_snmp_error,
@@ -120,6 +121,80 @@ class SnmpDiscoveryRuntimeTests(unittest.TestCase):
         self.assertEqual(nodes[0].metadata["lldp_neighbors"], [])
         self.assertEqual(nodes[0].metadata["mac_table"], [])
 
+    def test_one_new_v3_session_only_for_timing_error(self):
+        timing = "SNMP message timing parameters not in windows of trust"
+        for version, indications, attempts, ok in (
+            ("v3", [timing], 2, True),
+            ("v3", [timing, timing], 2, False),
+            ("v3", ["No SNMP response received before timeout"], 1, False),
+            ("v2c", [timing], 1, False),
+        ):
+            with self.subTest(version=version, indications=indications):
+                fake = self._fake_pysnmp_module(walk_delay=0)
+                original = fake.get_cmd
+                engines = []
+                pending = iter(indications)
+
+                async def get(engine, *args):
+                    if len(args) == 6:
+                        engines.append(engine)
+                        if indication := next(pending, None):
+                            return indication, 0, 0, []
+                    return await original(engine, *args)
+
+                fake.get_cmd = get
+                with patch.dict(sys.modules, {"pysnmp.hlapi.v3arch.asyncio": fake}):
+                    nodes, errors = discover(SnmpConfig(["192.0.2.1"], version=version))
+                self.assertEqual(len(set(engines)), attempts)
+                self.assertEqual(len(engines), attempts)
+                self.assertEqual(bool(nodes), ok)
+                self.assertEqual(bool(errors), not ok)
+
+    def test_table_resync_restarts_only_the_failed_column(self):
+        fake = self._fake_pysnmp_module(walk_delay=0)
+        walks = []
+
+        async def walk(engine, auth, transport, context, nonrep, reps, root, **kwargs):
+            walks.append((engine, root))
+            if len(walks) == 1:
+                yield "notInTimeWindow", 0, 0, []
+
+        fake.bulk_walk_cmd = walk
+        with patch.dict(sys.modules, {"pysnmp.hlapi.v3arch.asyncio": fake}):
+            nodes, errors = discover(SnmpConfig(["192.0.2.1"], version="v3"))
+        self.assertEqual(errors, [])
+        self.assertEqual(len(nodes), 1)
+        self.assertTrue(nodes[0].metadata["snmp_collection_complete"])
+        self.assertEqual(walks[0][1], walks[1][1])
+        self.assertIsNot(walks[0][0], walks[1][0])
+
+    def test_partial_vlan_fdb_requires_successful_single_step_fallback(self):
+        prefix = tuple(map(int, DOT1Q_TP_FDB_PORT.split(".")))
+        for fail in (True, False):
+            with self.subTest(fail=fail):
+                fake = self._fake_pysnmp_module(walk_delay=0)
+                retried = []
+
+                async def bulk(*args, **kwargs):
+                    if args[-1] == DOT1Q_TP_FDB_PORT:
+                        yield None, 0, 0, [(prefix + (7, 2, 0, 0, 0, 0, 1), _Value("3"))]
+                        yield "timeout", 0, 0, []
+
+                async def single(*args, **kwargs):
+                    retried.append(args[-1])
+                    for last in (1, 2):
+                        yield None, 0, 0, [(prefix + (7, 2, 0, 0, 0, 0, last), _Value("3"))]
+                    if fail:
+                        yield "timeout", 0, 0, []
+
+                fake.bulk_walk_cmd, fake.walk_cmd = bulk, single
+                with patch.dict(sys.modules, {"pysnmp.hlapi.v3arch.asyncio": fake}):
+                    nodes, errors = discover(SnmpConfig(["192.0.2.1"]))
+                self.assertEqual(errors, [])
+                self.assertEqual(retried, [DOT1Q_TP_FDB_PORT])
+                self.assertEqual(nodes[0].metadata["mac_table_complete"], not fail)
+                self.assertEqual(nodes[0].metadata["mac_table_count"], 2)
+
     @staticmethod
     def _fake_pysnmp_module(walk_delay: float = 0.05) -> types.ModuleType:
         module = types.ModuleType("pysnmp.hlapi.v3arch.asyncio")
@@ -164,6 +239,7 @@ class SnmpDiscoveryRuntimeTests(unittest.TestCase):
 
         module.get_cmd = get_cmd
         module.bulk_walk_cmd = bulk_walk_cmd
+        module.walk_cmd = bulk_walk_cmd
         return module
 
 

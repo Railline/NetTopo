@@ -37,8 +37,8 @@ QToolButton:hover, QPushButton:hover {
     border-bottom-color: #9b5cff;
     border-right-color: #9b5cff;
 }
-QToolButton::menu-indicator {
-    image: none;
+QToolButton:focus, QPushButton:focus, QLineEdit:focus, QComboBox:focus, QListWidget:focus {
+    border: 1px solid #61beef;
 }
 QToolButton:pressed, QPushButton:pressed {
     background: #276ef1;
@@ -51,8 +51,11 @@ QLineEdit, QTextEdit, QPlainTextEdit, QComboBox, QSpinBox {
     padding: 7px;
     selection-background-color: #276ef1;
 }
-QLabel {
+QLabel, QCheckBox {
     color: #dce6ee;
+}
+QMenu::item:disabled {
+    color: #8995a0;
 }
 QStatusBar {
     background: #151b21;

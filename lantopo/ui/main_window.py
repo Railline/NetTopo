@@ -1,13 +1,17 @@
 from __future__ import annotations
 
 from pathlib import Path
+from dataclasses import replace
 from time import monotonic
 
-from PySide6.QtCore import QSize, QThread, QTimer, Qt
-from PySide6.QtGui import QAction, QActionGroup, QIcon
+from PySide6.QtCore import QRectF, QSignalBlocker, QSize, QThread, QTimer, Qt
+from PySide6.QtGui import QAction, QActionGroup, QColor, QIcon, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
+    QColorDialog,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -36,11 +40,11 @@ from lantopo.branding import APP_NAME, app_logo_path
 from lantopo.credentials import CredentialLoadReport, CredentialProtectionError
 from lantopo.diagnostics import log_exception
 from lantopo.exporters import export_scene_png, export_scene_svg, export_topology_xlsx
-from lantopo.i18n import current_language, set_language, tr
+from lantopo.i18n import ROLE_LABELS, current_language, role_label, set_language, tr
 from lantopo.layout import auto_layout
 from lantopo.link_style import SPEED_STYLES
 from lantopo.monitoring import CounterSample
-from lantopo.models import Link, Node, Topology, node_ip_addresses, node_ip_text
+from lantopo.models import Link, Node, Topology, class_for_role, node_ip_addresses, node_ip_text
 from lantopo.oui import normalize_mac, vendor_for_mac
 from lantopo.ports import port_key
 from lantopo.project_io import load_project, save_project, save_project_unencrypted
@@ -48,12 +52,15 @@ from lantopo.snmp_discovery import (
     SnmpConfig,
     build_lldp_links,
     build_mac_endpoint_nodes,
+    build_mac_network_links,
     normalize_topology_snmp_text,
     prune_conflicting_discovery_links,
     prune_mac_table_links,
     prune_stale_discovery_links,
     reconcile_discovery_nodes,
     replace_node_snmp_profile,
+    usable_mac_snapshot,
+    link_observed_mac,
 )
 from lantopo.ui.canvas import NodeItem, TopologyScene, TopologyView, node_device_class
 from lantopo.ui.canvas import node_mac_address
@@ -103,11 +110,16 @@ class MainWindow(QMainWindow):
         self.view.on_node_refresh = self.refresh_node_snmp
         self.view.on_node_snmp_profile = self.edit_node_snmp_profile
         self.view.on_node_edit = self.edit_node
+        self.view.on_group_edit = self.edit_group_type
         self.view.on_node_delete = self.delete_node
 
         self.node_list = QListWidget()
+        self.node_list.setSelectionMode(QListWidget.ExtendedSelection)
+        self._node_rows = {}
         self.link_list = QListWidget()
         self.search = QLineEdit()
+        self.search.setClearButtonEnabled(True)
+        QShortcut(QKeySequence.Find, self, activated=self.focus_search)
         self.show_network = QCheckBox()
         self.show_terminals = QCheckBox()
         self.show_unknown = QCheckBox()
@@ -152,6 +164,7 @@ class MainWindow(QMainWindow):
             "save_as": self.save_project_as,
             "export_plain_json": self.export_unencrypted_project,
             "add_node": self.add_node,
+            "edit_selection": self.edit_selected_node,
             "add_link": self.add_link,
             "discover": self.run_discovery,
             "refresh": self.refresh_snmp,
@@ -172,6 +185,10 @@ class MainWindow(QMainWindow):
             action.triggered.connect(lambda checked=False, callback=handler: callback())
             self.actions[name] = action
         self.actions["monitor"].setCheckable(True)
+        for name, shortcut in (("open", QKeySequence.Open), ("save", QKeySequence.Save),
+                               ("save_as", QKeySequence.SaveAs)):
+            self.actions[name].setShortcut(shortcut)
+            self.addAction(self.actions[name])
 
         title = QLabel(APP_NAME)
         title.setObjectName("appTitle")
@@ -185,7 +202,7 @@ class MainWindow(QMainWindow):
 
         groups = {
             "project": ["new", "open", "save", "save_as", "export_plain_json"],
-            "topology": ["add_node", "add_link", "optimize", "cleanup", "classify"],
+            "topology": ["add_node", "add_link", "edit_selection", "optimize", "cleanup", "classify"],
             "discovery": ["discover", "refresh", "monitor", "arp"],
             "export": ["export_png", "export_svg", "export_xlsx"],
             "preferences": ["settings", "update_oui"],
@@ -199,6 +216,30 @@ class MainWindow(QMainWindow):
             )
             self.toolbar_buttons[group_name] = button
             self.toolbar.addWidget(button)
+
+        self.layers_button = self.build_toolbar_menu_button("", [], "")
+        self.toolbar.addWidget(self.layers_button)
+        menu = self.layers_button.menu()
+        self.mode_group = QActionGroup(menu)
+        self.layer_actions = {}
+        for key, label in (("speed", "Couleur : vitesse"), ("vlan", "Couleur : VLAN"),
+                           ("neutral", "Couleur : neutre"), ("ports", "Noms des ports"),
+                           ("traffic", "Débits mesurés"), ("trunks", "Indiquer les trunks")):
+            if key == "ports":
+                menu.addSeparator()
+            action = menu.addAction(label)
+            self.layer_actions[key] = (action, label)
+            action.setCheckable(True)
+            if key in {"speed", "vlan", "neutral"}:
+                self.mode_group.addAction(action)
+                action.setChecked(key == "speed")
+                action.triggered.connect(lambda _, k=key: self.update_layers(mode=k))
+            else:
+                action.setChecked(getattr(self.scene.layers, key))
+                action.triggered.connect(lambda enabled, k=key: self.update_layers(**{k: enabled}))
+        menu.addSeparator()
+        self.accent_action = menu.addAction("")
+        self.accent_action.triggered.connect(self.choose_vlan_color)
 
         self.language_group = QActionGroup(self)
         self.language_group.setExclusive(True)
@@ -228,6 +269,7 @@ class MainWindow(QMainWindow):
             "save_as": "Enregistrer sous...",
             "export_plain_json": "Exporter un JSON non chiffré...",
             "add_node": "Ajouter un équipement...",
+            "edit_selection": "Modifier la sélection...",
             "add_link": "Ajouter une liaison...",
             "discover": "Découvrir via SNMP...",
             "refresh": "Actualiser les données SNMP",
@@ -249,6 +291,7 @@ class MainWindow(QMainWindow):
             "save_as": "Enregistrer une copie du projet courant.",
             "export_plain_json": "Exporter une copie portable contenant les identifiants SNMP en clair.",
             "add_node": "Ajouter manuellement un équipement réseau ou terminal.",
+            "edit_selection": "Modifier un équipement ou le type du groupe sélectionné.",
             "add_link": "Ajouter manuellement une liaison entre deux équipements.",
             "discover": "Découvrir des équipements et leurs voisins par SNMP.",
             "refresh": "Actualiser les informations SNMP sans déplacer les nœuds.",
@@ -287,12 +330,22 @@ class MainWindow(QMainWindow):
         self.show_terminals.setText(tr("Terminaux"))
         self.show_unknown.setText(tr("Non classés"))
         self.search.setPlaceholderText(tr("Rechercher par MAC, OUI, IP ou nom..."))
+        self.search.setAccessibleName(tr("Rechercher par MAC, OUI, IP ou nom..."))
+        self.node_list.setAccessibleName(tr("Équipements"))
         if hasattr(self, "sidebar_title"):
             self.sidebar_title.setText(tr("Topologie"))
             self.equipment_section_label.setText(tr("Équipements"))
             self.link_section_label.setText(tr("Liaisons"))
-            self.legend_section_label.setText(tr("Légende des vitesses"))
+            self.layers_button.setText(tr("Calques"))
+            self.layers_button.setAccessibleName(tr("Calques"))
+            self.accent_action.setText(tr("Choisir la couleur VLAN…"))
+            for action, label in self.layer_actions.values():
+                action.setText(tr(label))
+            for caption, label in self.speed_captions:
+                caption.setText(tr(label))
+            self.vlan_label.setText("VLAN")
         self.scene.refresh()
+        self.refresh_lists()
 
     def change_language(self, language: str) -> None:
         if language == current_language():
@@ -332,16 +385,40 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.show_network)
         layout.addWidget(self.show_terminals)
         layout.addWidget(self.show_unknown)
+        self.vlan_label = QLabel("VLAN")
+        self.vlan_filter = QComboBox()
+        self.vlan_label.setBuddy(self.vlan_filter)
+        self.vlan_filter.setAccessibleName("VLAN")
+        layout.addWidget(self.vlan_label)
+        layout.addWidget(self.vlan_filter)
+        self.vlan_filter.currentIndexChanged.connect(self.change_vlan)
         layout.addWidget(self.node_list, 1)
+        self.node_list.itemSelectionChanged.connect(self.sync_selection_from_list)
+        self.scene.selectionChanged.connect(self.sync_selection_from_scene)
+        self.node_list.itemActivated.connect(self.open_list_node)
+        self.node_list.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.node_list.customContextMenuRequested.connect(self.node_list_menu)
         self.link_section_label = QLabel()
         layout.addWidget(self.link_section_label)
         layout.addWidget(self.link_list, 1)
+        self.link_list.itemActivated.connect(self.show_link_vlans)
         self.legend_section_label = QLabel()
         layout.addWidget(self.legend_section_label)
+        self.speed_legends = []
+        self.speed_captions = []
         for _key, label, color in SPEED_STYLES:
-            legend = QLabel(f"<span style='color:{color}; font-size:18px;'>━━</span> {label}")
-            legend.setTextFormat(Qt.RichText)
+            legend = QWidget()
+            row = QHBoxLayout(legend)
+            row.setContentsMargins(0, 0, 0, 0)
+            swatch = QFrame()
+            swatch.setFixedSize(20, 3)
+            swatch.setStyleSheet(f"background-color: {color};")
+            row.addWidget(swatch)
+            caption = QLabel(tr(label))
+            self.speed_captions.append((caption, label))
+            row.addWidget(caption, 1)
             layout.addWidget(legend)
+            self.speed_legends.append(legend)
 
         wrapper = QWidget()
         wrapper_layout = QHBoxLayout(wrapper)
@@ -371,6 +448,7 @@ class MainWindow(QMainWindow):
             return
         self.project_path = Path(path)
         self.topology = topology
+        self.scene.layers = replace(self.scene.layers, vlan="")
         reconcile_discovery_nodes(self.topology)
         self.load_topology_settings()
         self.last_snmp_config = self.config_from_topology()
@@ -467,20 +545,41 @@ class MainWindow(QMainWindow):
             return
         self.set_status(tr("Projet non chiffré exporté : {name}", name=target.name))
 
+    def place_new_node(self, node, occupied):
+        center = self.view.mapToScene(self.view.viewport().rect().center())
+        bounds = NodeItem(node).boundingRect().adjusted(-16, -16, 16, 16)
+        # Try the viewport centre first, then successive rings around it.
+        radius = 0
+        while True:
+            offsets = [(0, 0)] if not radius else (
+                [(x, y) for x in range(-radius, radius+1) for y in (-radius, radius)]
+                + [(x, y) for y in range(1-radius, radius) for x in (-radius, radius)]
+            )
+            for dx, dy in sorted(offsets, key=lambda p: (p[0]*bounds.width())**2 + (p[1]*bounds.height())**2):
+                x, y = center.x()+dx*bounds.width(), center.y()+dy*bounds.height()
+                rect = bounds.translated(x, y)
+                if not any(rect.intersects(other) for other in occupied):
+                    node.x, node.y = x, y
+                    occupied.append(rect)
+                    return
+            radius += 1
+
     def add_node(self, node: Node | None = None) -> None:
         dialog = NodeDialog(node, self)
         if dialog.exec():
             item = dialog.get_node()
             if item not in self.topology.nodes:
-                selected_pos = self.view.mapToScene(self.view.viewport().rect().center())
-                item.x = selected_pos.x()
-                item.y = selected_pos.y()
+                self.place_new_node(item, [n.sceneBoundingRect() for n in self.scene.node_items.values()])
                 self.topology.nodes.append(item)
             self.scene.refresh()
             self.refresh_lists()
-            self.set_status(tr("Équipement ajouté : {name}", name=item.name))
+            self.set_status(tr("Équipement modifié : {name}" if node else "Équipement ajouté : {name}", name=item.name))
 
     def edit_selected_node(self) -> None:
+        selected = self.view.selected_node_ids()
+        if len(selected) > 1:
+            self.edit_group_type(selected)
+            return
         node = self.current_node()
         if not node:
             return
@@ -495,7 +594,38 @@ class MainWindow(QMainWindow):
     def edit_node(self, node: Node) -> None:
         self.add_node(node)
 
+    def edit_group_type(self, node_ids: set[str]) -> bool:
+        nodes = [node for node in self.topology.nodes if node.id in node_ids]
+        if len(nodes) < 2:
+            return False
+        labels = {role_label(role): role for role in ROLE_LABELS}
+        title = tr("Modifier le type de {count} équipements...", count=len(nodes))
+        choices = list(labels)
+        roles = {n.role for n in nodes}
+        if len(roles) == 1 and role_label(nodes[0].role) in labels:
+            index = choices.index(role_label(nodes[0].role))
+        else:
+            choices.insert(0, tr("Conserver les rôles actuels"))
+            index = 0
+        label, ok = QInputDialog.getItem(self, title, tr("Rôle"), choices, index, False)
+        if not ok or label not in labels:
+            return False
+        role = labels[label]
+        for node in nodes:
+            node.role = role
+            node.metadata.update(device_class=class_for_role(role), classification_manual=True)
+        self.scene.refresh()
+        self.refresh_lists()
+        self.set_status(tr("{count} équipements reclassés : {role}", count=len(nodes), role=label))
+        return True
+
     def delete_node(self, node: Node) -> None:
+        count = sum(node.id in (link.source, link.target) for link in self.topology.links)
+        if QMessageBox.question(self, tr("Supprimer l'équipement"),
+                                tr("Supprimer « {name} » de la topologie ? Liaisons supprimées : {count}.",
+                                   name=node.name, count=count),
+                                QMessageBox.Yes | QMessageBox.Cancel, QMessageBox.Cancel) != QMessageBox.Yes:
+            return
         self.topology.remove_node(node.id)
         self.scene.refresh()
         self.refresh_lists()
@@ -654,8 +784,7 @@ class MainWindow(QMainWindow):
         updated = 0
         refreshed_ids: set[str] = set()
         merged_duplicates = reconcile_discovery_nodes(self.topology)
-        new_node_origin_x = max((node.x for node in self.topology.nodes), default=-160.0) + 320.0
-        new_node_origin_y = min((node.y for node in self.topology.nodes), default=160.0)
+        occupied = [n.sceneBoundingRect() for n in self.scene.node_items.values()]
         existing_by_ip = {node.ip: node for node in self.topology.nodes if node.ip}
         existing_by_mac = {
             node_mac_address(node).upper(): node
@@ -676,13 +805,22 @@ class MainWindow(QMainWindow):
                 or existing_by_name.get(_alias(node.name))
             )
             if existing:
+                if not usable_mac_snapshot(node) and existing.metadata.get("mac_table"):
+                    # Preserve the last inventory for display, never as fresh evidence.
+                    node.metadata.update(mac_table_complete=False,
+                                         mac_table=existing.metadata["mac_table"],
+                                         mac_table_count=len(existing.metadata["mac_table"]))
                 discovered_profile = node.metadata.get("snmp_profile")
                 existing.name = node.name or existing.name
                 existing.model = node.model or existing.model
                 existing.location = node.location or existing.location
-                existing.role = node.role or existing.role
                 existing.ip = node.ip or existing.ip
-                existing.metadata.update(node.metadata)
+                if existing.metadata.get("classification_manual"):
+                    existing.metadata.update({k: v for k, v in node.metadata.items()
+                                              if k not in {"device_class", "classification_manual"}})
+                else:
+                    existing.role = node.role or existing.role
+                    existing.metadata.update(node.metadata)
                 if isinstance(discovered_profile, dict) and discovered_profile:
                     replace_node_snmp_profile(existing, node)
                 existing.metadata.pop("source", None)
@@ -690,8 +828,8 @@ class MainWindow(QMainWindow):
                     refreshed_ids.add(existing.id)
                 updated += 1
                 continue
-            node.x = new_node_origin_x + (added % 5) * 210
-            node.y = new_node_origin_y + (added // 5) * 170
+            if not do_layout:
+                self.place_new_node(node, occupied)
             self.topology.nodes.append(node)
             if collection_complete:
                 refreshed_ids.add(node.id)
@@ -706,8 +844,12 @@ class MainWindow(QMainWindow):
             for node in nodes
         )
         neighbor_count = lldp_neighbor_count + cdp_neighbor_count
+        lldp_unavailable_count = sum(
+            1 for node in nodes
+            if node.metadata.get("lldp_mib_status") == "unavailable"
+        )
         node_count_before_links = len(self.topology.nodes)
-        changed_links = self.detect_changed_auto_links(refreshed_ids) if not do_layout else []
+        changed_links = self.detect_changed_auto_links(refreshed_ids, mac_only=do_layout)
         removed_stale_links = self.prune_stale_auto_links(refreshed_ids) if not do_layout else 0
         removed_conflicting_links = prune_stale_discovery_links(
             self.topology,
@@ -727,8 +869,14 @@ class MainWindow(QMainWindow):
             validated_node_ids=refreshed_ids,
         )
         cleaned_links = removed_mac_links + removed_conflicting_links + removed_stale_links
+        network_mac_links = build_mac_network_links(
+            self.topology,
+            source_node_ids=refreshed_ids,
+        )
+        self.topology.links.extend(network_mac_links)
         mac_links = build_mac_endpoint_nodes(self.topology)
-        added_link_reports = self.describe_added_links(lldp_links + mac_links) if not do_layout else []
+        added_links = lldp_links + network_mac_links + mac_links
+        added_link_reports = self.describe_added_links(added_links) if not do_layout else []
         unresolved_added = max(0, len(self.topology.nodes) - node_count_before_links)
         self.topology.links.extend(mac_links)
         if do_layout:
@@ -743,10 +891,18 @@ class MainWindow(QMainWindow):
             added=added,
             updated=updated,
             neighbors=neighbor_count,
-            links=len(lldp_links) + len(mac_links),
+            links=len(added_links),
         )
+        if lldp_unavailable_count:
+            message += tr(
+                " {count} switch(s) sans LLDP-MIB accessible ; repli sur les tables MAC.",
+                count=lldp_unavailable_count,
+            )
         if unresolved_added:
             message += tr(" {count} voisin(s) non résolu(s) ajouté(s).", count=unresolved_added)
+        uncertain_mac = sum(n.metadata.get("mac_table_complete") is False for n in nodes)
+        if uncertain_mac:
+            message += tr(" {count} table(s) MAC non vérifiable(s) ; aucune absence déduite.", count=uncertain_mac)
         if cleaned_links:
             message += tr(" {count} liaison(s) automatique(s) nettoyée(s).", count=cleaned_links)
         if merged_duplicates:
@@ -761,15 +917,21 @@ class MainWindow(QMainWindow):
         if changed_links or added_link_reports:
             self.show_change_report(changed_links, added_link_reports)
         elif not errors and neighbor_count == 0 and nodes:
+            if lldp_unavailable_count:
+                detail = tr(
+                    "LLDP-MIB est indisponible, inaccessible ou désactivée sur {count} switch(s). "
+                    "Les liaisons fiables ont été déduites via BRIDGE-MIB/Q-BRIDGE-MIB lorsque possible.",
+                    count=lldp_unavailable_count,
+                )
+            else:
+                detail = tr(
+                    "Aucun voisin LLDP/CDP n'a été remonté par SNMP. Vérifiez que LLDP ou CDP "
+                    "est actif sur les switchs et visible dans la vue SNMP utilisée."
+                )
             QMessageBox.information(
                 self,
                 tr("Découverte terminée"),
-                message
-                + "\n\n"
-                + tr(
-                    "Aucun voisin LLDP/CDP n'a été remonté par SNMP. Vérifiez que LLDP ou CDP "
-                    "est actif sur les switchs et visible dans la vue SNMP utilisée."
-                ),
+                message + "\n\n" + detail,
             )
         self.set_status(message)
 
@@ -795,7 +957,7 @@ class MainWindow(QMainWindow):
             )
         return reports
 
-    def detect_changed_auto_links(self, refreshed_node_ids: set[str]) -> list[dict[str, str]]:
+    def detect_changed_auto_links(self, refreshed_node_ids: set[str], *, mac_only: bool = False) -> list[dict[str, str]]:
         changed: list[dict[str, str]] = []
         for link in self.topology.links:
             if link.source not in refreshed_node_ids:
@@ -804,10 +966,17 @@ class MainWindow(QMainWindow):
             target = self.topology.node_by_id(link.target)
             if not source or not target:
                 continue
-            if link.protocol in {"lldp", "cdp"}:
+            if not mac_only and link.protocol in {"lldp", "cdp"}:
                 reason = self.lldp_link_change_reason(source, target, link)
             elif link.protocol == "mac-table":
                 reason = self.mac_link_change_reason(source, target, link)
+                if reason and reason[0] == "ABSENT":
+                    misses = min(2, link.metadata.get("mac_missing_scans", 0) + 1)
+                    link.metadata["mac_missing_scans"] = misses
+                    if misses < 2:
+                        reason = None
+                elif usable_mac_snapshot(source):
+                    link.metadata.pop("mac_missing_scans", None)
             else:
                 continue
             if reason:
@@ -890,12 +1059,12 @@ class MainWindow(QMainWindow):
         return ("CHANGEMENT", tr("Voisin différent sur ce port : {value}", value=visible), "")
 
     def mac_link_change_reason(self, source: Node, target: Node, link: Link) -> tuple[str, str, str] | None:
-        target_mac = node_mac_address(target) or normalize_mac(link.target_port)
+        if not usable_mac_snapshot(source):
+            return None
+        target_mac = link_observed_mac(link, target)
         if not target_mac:
             return None
         mac_table = source.metadata.get("mac_table", [])
-        if not isinstance(mac_table, list):
-            return ("ABSENT", tr("Table MAC absente lors de l'actualisation"), "")
         rows = [
             row for row in mac_table
             if isinstance(row, dict) and normalize_mac(str(row.get("mac", ""))).upper() == target_mac.upper()
@@ -913,7 +1082,9 @@ class MainWindow(QMainWindow):
             if not target.ip and same_port[0].get("ip"):
                 target.ip = str(same_port[0].get("ip", ""))
             return None
-        ports = ", ".join(str(row.get("port", "?")) for row in rows)
+        if any(str(row.get("port", "")) in {"", "0"} for row in rows):
+            return None
+        ports = ", ".join(sorted({str(row["port"]) for row in rows}))
         return ("DEPLACEMENT", tr("MAC {mac} vue sur un autre port", mac=target_mac), ports)
 
     def change_report_row(
@@ -1201,6 +1372,8 @@ class MainWindow(QMainWindow):
             links=[
                 link for link in self.topology.links
                 if link.source in visible_ids and link.target in visible_ids
+                and (not self.scene.layers.vlan or
+                     (link.id in self.scene.link_items and self.scene.layers.vlan in self.scene.link_items[link.id].vids))
             ],
         )
         auto_layout(sub_topology)
@@ -1226,16 +1399,77 @@ class MainWindow(QMainWindow):
         export_topology_xlsx(self.topology, Path(path).with_suffix(".xlsx"))
         self.set_status(tr("Export Excel terminé"))
 
+    def show_link_vlans(self, row):
+        item = self.scene.link_items.get(row.data(Qt.UserRole))
+        if item:
+            QMessageBox.information(self, "VLAN", item.toolTip())
+
+    def choose_vlan_color(self):
+        color = QColorDialog.getColor(QColor(self.scene.layers.accent), self, tr("Choisir la couleur VLAN…"))
+        if color.isValid():
+            self.layer_actions["vlan"][0].setChecked(True)
+            self.update_layers(accent=color.name(), mode="vlan")
+
+    def update_layers(self, **changes):
+        layers = replace(self.scene.layers, **changes)
+        self.scene.set_layers(layers)
+        for label in self.speed_legends:
+            label.setVisible(layers.mode == "speed")
+        self.legend_section_label.setText(tr({"speed": "Légende des vitesses",
+            "vlan": "Couleur VLAN · gris : autre ou inconnu", "neutral": "Couleur : neutre"}[layers.mode]))
+        for id_, item in self.scene.node_items.items():
+            in_scope = not layers.vlan or layers.vlan in self.node_vids.get(id_, ())
+            item.setOpacity(1 if in_scope else 0.3)
+            item.setFlag(NodeItem.ItemIsSelectable, in_scope)
+        for item in self.scene.link_items.values():
+            item.setOpacity(1 if not layers.vlan or layers.vlan in item.vids or item.link.metadata.get("offline") else 0.3)
+
+    def change_vlan(self):
+        self.scene.layers = replace(self.scene.layers, vlan=self.vlan_filter.currentData() or "")
+        self.refresh_lists()
+
+    def refresh_vlan_choices(self):
+        old = self.scene.layers.vlan
+        catalog = {}
+        self.node_vids = {}
+        by_id = {n.id: n for n in self.topology.nodes}
+        for n in self.topology.nodes:
+            inventory = n.metadata.get("vlan_catalog", {})
+            self.node_vids[n.id] = set(inventory)
+            for vid, name in inventory.items():
+                catalog[vid] = name or catalog.get(vid, "")
+        for link in self.topology.links:
+            for a, b, port in ((link.source, link.target, link.source_port),
+                               (link.target, link.source, link.target_port)):
+                sw, terminal = by_id.get(a), by_id.get(b)
+                if sw and terminal and node_device_class(terminal) == "terminal":
+                    self.node_vids[b].update(self.scene.observations.get(a, {}).get(
+                        (node_mac_address(terminal).upper(), port_key(port)), ()))
+        self.vlan_filter.blockSignals(True)
+        self.vlan_filter.clear()
+        self.vlan_filter.addItem(tr("Tous les VLAN"), "")
+        for vid in sorted((v for v in catalog if str(v).isdigit()), key=int):
+            self.vlan_filter.addItem(f"{vid} · {catalog[vid]}" if catalog[vid] else str(vid), vid)
+        self.vlan_filter.setCurrentIndex(max(0, self.vlan_filter.findData(old)))
+        self.vlan_filter.blockSignals(False)
+        self.scene.layers = replace(self.scene.layers, vlan=self.vlan_filter.currentData() or "")
+
     def refresh_lists(self) -> None:
+        self.refresh_vlan_choices()
+        self.update_layers()
         nodes_by_id = {node.id: node for node in self.topology.nodes}
-        self.node_list.clear()
-        for node in self.topology.nodes:
-            if not self.node_matches_filters(node):
-                continue
-            ip_text = node_ip_text(node)
-            label = f"{node.name} - {ip_text}" if ip_text else node.name
-            self.node_list.addItem(label)
-            self.node_list.item(self.node_list.count() - 1).setData(Qt.UserRole, node.id)
+        with QSignalBlocker(self.node_list):
+            self._node_rows.clear()
+            self.node_list.clear()
+            for node in self.topology.nodes:
+                if not self.node_matches_filters(node):
+                    continue
+                ip_text = node_ip_text(node)
+                self.node_list.addItem(f"{node.name} - {ip_text}" if ip_text else node.name)
+                row = self.node_list.item(self.node_list.count() - 1)
+                row.setData(Qt.UserRole, node.id)
+                self._node_rows[node.id] = row
+        self.sync_selection_from_scene()
 
         self.link_list.clear()
         for link in self.topology.links:
@@ -1245,6 +1479,10 @@ class MainWindow(QMainWindow):
                 continue
             if not self.node_matches_filters(source) or not self.node_matches_filters(target):
                 continue
+            if self.scene.layers.vlan:
+                item = self.scene.link_items.get(link.id)
+                if not item or self.scene.layers.vlan not in item.vids:
+                    continue
             speed = f" [{link.speed}]" if link.speed else ""
             label = f"{source.name}:{link.source_port or '?'} -> {target.name}:{link.target_port or '?'}{speed}"
             self.link_list.addItem(label)
@@ -1281,7 +1519,13 @@ class MainWindow(QMainWindow):
             )
 
     def fit_topology(self) -> None:
-        rect = self.scene.visible_items_bounding_rect()
+        if self.scene.layers.vlan:
+            rect = QRectF()
+            for item in self.scene.node_items.values():
+                if self.node_matches_filters(item.node):
+                    rect = rect.united(item.sceneBoundingRect())
+        else:
+            rect = self.scene.visible_items_bounding_rect()
         if rect.isEmpty():
             return
         self.view.fitInView(rect.adjusted(-160, -160, 160, 160), Qt.KeepAspectRatio)
@@ -1295,6 +1539,8 @@ class MainWindow(QMainWindow):
         self.refresh_lists()
 
     def node_matches_filters(self, node: Node) -> bool:
+        if self.scene.layers.vlan and self.scene.layers.vlan not in self.node_vids.get(node.id, ()):
+            return False
         node_type = node_device_class(node)
         return (
             (node_type == "network" and self.show_network.isChecked())
@@ -1312,7 +1558,7 @@ class MainWindow(QMainWindow):
         if node_device_class(node) != "network":
             NodeDetailsDialog(node, self).exec()
             return
-        TerminalCanvasDialog(self.topology, node, self).exec()
+        TerminalCanvasDialog(self.topology, node, self, edit_group=self.edit_group_type).exec()
 
     def show_raw_node_details(self, node: Node) -> None:
         NodeDetailsDialog(node, self).exec()
@@ -1335,7 +1581,8 @@ class MainWindow(QMainWindow):
                 continue
             switch = self.find_parent_switch(terminal)
             if switch:
-                dialog = TerminalCanvasDialog(self.topology, switch, self, initial_query=query, blink_node_id=terminal.id)
+                dialog = TerminalCanvasDialog(self.topology, switch, self, initial_query=query,
+                                              blink_node_id=terminal.id, edit_group=self.edit_group_type)
                 dialog.exec()
                 self.set_status(tr("Terminal trouvé sur {name}", name=switch.name))
                 return
@@ -1552,14 +1799,59 @@ class MainWindow(QMainWindow):
         })
         self.store_topology_settings()
 
+    def focus_search(self) -> None:
+        self.search.setFocus()
+        self.search.selectAll()
+
+    def sync_selection_from_scene(self) -> None:
+        selected = self.view.selected_node_ids()
+        listed = {row.data(Qt.UserRole) for row in self.node_list.selectedItems()}
+        with QSignalBlocker(self.node_list):
+            for node_id in selected ^ listed:
+                row = self._node_rows.get(node_id)
+                if row is not None:
+                    row.setSelected(node_id in selected)
+        count = len(selected)
+        action = self.actions["edit_selection"]
+        action.setEnabled(bool(count))
+        action.setText(tr("Modifier le type de {count} équipements...", count=count) if count > 1
+                       else tr("Modifier l'équipement..." if count else "Modifier la sélection..."))
+        self.equipment_section_label.setText(tr("Équipements") if not count else
+                                             tr("Équipements · sélection : {count}", count=count))
+
+    def sync_selection_from_list(self) -> None:
+        selected = {row.data(Qt.UserRole) for row in self.node_list.selectedItems()}
+        with QSignalBlocker(self.scene):
+            for node_id in selected ^ self.view.selected_node_ids():
+                item = self.scene.node_items.get(node_id)
+                if item:
+                    item.setSelected(node_id in selected)
+        self.sync_selection_from_scene()
+        if len(selected) == 1:
+            item = self.scene.node_items.get(next(iter(selected)))
+            if item:
+                self.view.ensureVisible(item)
+
+    def open_list_node(self, row) -> None:
+        node = self.topology.node_by_id(row.data(Qt.UserRole))
+        if node:
+            self.show_node_details(node)
+
+    def node_list_menu(self, pos) -> None:
+        row = self.node_list.itemAt(pos)
+        if row is None:
+            return
+        if not row.isSelected():
+            self.node_list.clearSelection()
+            self.node_list.setCurrentItem(row)
+            row.setSelected(True)
+        menu = QMenu(self.node_list)
+        menu.addAction(self.actions["edit_selection"])
+        menu.exec(self.node_list.viewport().mapToGlobal(pos))
+
     def current_node(self) -> Node | None:
-        selected = self.node_list.currentItem()
-        if selected:
-            return self.topology.node_by_id(selected.data(Qt.UserRole))
-        for item in self.scene.selectedItems():
-            if isinstance(item, NodeItem):
-                return item.node
-        return None
+        selected = self.view.selected_node_ids()
+        return self.topology.node_by_id(next(iter(selected))) if len(selected) == 1 else None
 
     def current_link(self) -> Link | None:
         selected = self.link_list.currentItem()

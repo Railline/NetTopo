@@ -3,6 +3,24 @@
 Les changements notables de NetTopo sont documentés dans ce fichier.
 Notable changes to NetTopo are documented in this file.
 
+## Prochaine version / Next version
+
+### Français
+
+- détecter explicitement les switchs qui n'exposent pas `LLDP-MIB` au lieu
+  d'afficher simplement une liste de voisins vide ;
+- utiliser `BRIDGE-MIB` et `Q-BRIDGE-MIB` comme méthode de secours prudente pour
+  déduire les liaisons depuis les tables MAC, en privilégiant les informations
+  LLDP disponibles sur l'autre extrémité et sans créer de doublons.
+
+### English
+
+- explicitly detect switches that do not expose `LLDP-MIB` instead of simply
+  displaying an empty neighbor list;
+- use `BRIDGE-MIB` and `Q-BRIDGE-MIB` as a conservative fallback to infer links
+  from MAC tables, preferring LLDP information available from the opposite end
+  and avoiding duplicate links.
+
 ## [0.2.6] - 2026-08-25
 
 ### Français

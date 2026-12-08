@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from collections import defaultdict, deque
 from dataclasses import dataclass
-from math import atan2, ceil, cos, pi, sin, sqrt
+from math import asin, cos, hypot, isfinite, pi, sin, sqrt
 from statistics import median
 
 from lantopo.models import Link, Node, Topology
@@ -101,91 +102,148 @@ def _layout_component(
             edge_count=0,
         )
 
-    hub_center = _hub_center(component, graph)
-    if hub_center is not None and len(component) >= 6:
-        return _layout_hub(component, hub_center, graph, nodes_by_id, label_spans, edge_count)
-    return _layout_layered(component, graph, nodes_by_id, label_spans, edge_count)
+    if len(component) < 6:
+        return _layout_layered(component, graph, nodes_by_id, label_spans, edge_count)
+    clustered = _layout_branches(component, graph, nodes_by_id, label_spans, edge_count)
+    # Avoid an expensive sequence of layer transpositions on large components.
+    if (len(component) > 160 or edge_count > 360 or
+            sum(len(graph[key]) > 1 for key in component) == 1):
+        return clustered
+    layered = _layout_layered(component, graph, nodes_by_id, label_spans, edge_count)
+    return min((layered, clustered), key=lambda layout: _readability(layout, graph, nodes_by_id))
 
 
-def _hub_center(component: list[str], graph: dict[str, set[str]]) -> str | None:
-    center = max(component, key=lambda node_id: len(graph[node_id]))
-    minimum_degree = max(5, ceil((len(component) - 1) * 0.6))
-    if len(graph[center]) >= minimum_degree:
-        return center
-    return None
-
-
-def _layout_hub(
-    component: list[str],
-    center_id: str,
-    graph: dict[str, set[str]],
-    nodes_by_id: dict[str, Node],
-    label_spans: dict[frozenset[str], float],
-    edge_count: int,
+def _layout_branches(
+    component: list[str], graph: dict[str, set[str]], nodes: dict[str, Node],
+    spans: dict[frozenset[str], float], edge_count: int,
 ) -> _ComponentLayout:
-    center = nodes_by_id[center_id]
-    first_level = sorted(
-        graph[center_id],
-        key=lambda node_id: _hub_angle_key(nodes_by_id[node_id], center),
-    )
-    required_arc = sum(
-        sqrt(
-            _node_width(nodes_by_id[node_id]) ** 2
-            + _node_height(nodes_by_id[node_id]) ** 2
-        )
-        + HORIZONTAL_GAP * 0.65
-        for node_id in first_level
-    )
-    center_radius = _node_radius(center)
-    label_radius = max(
-        (
-            center_radius
-            + _node_radius(nodes_by_id[node_id])
-            + label_spans.get(frozenset((center_id, node_id)), 0.0)
-            + 36.0
-        )
-        for node_id in first_level
-    )
-    radius = max(420.0, required_arc * 1.12 / (2 * pi), label_radius)
-    positions = {center_id: (0.0, 0.0)}
-    branch_angles: dict[str, float] = {}
-    for index, node_id in enumerate(first_level):
-        angle = -pi / 2 + (2 * pi * index / len(first_level))
-        branch_angles[node_id] = angle
-        positions[node_id] = (cos(angle) * radius, sin(angle) * radius)
+    # Strip only single-link leaves. A device with two uplinks stays on the backbone.
+    spine = {key for key in component if len(graph[key]) > 1}
+    neighbors = {key: graph[key] & spine for key in spine}
+    def order_key(k):
+        return _node_sort_key(nodes[k])
+    root = min(spine, key=lambda k: (-len(neighbors[k]), order_key(k)))
+    central = root if len(neighbors[root]) >= max(3, (len(spine) - 1) * 0.6) else None
+    order, visited, stack = [], set(), [root]
+    while stack:
+        key = stack.pop()
+        if key in visited:
+            continue
+        visited.add(key)
+        if key != central:
+            order.append(key)
+        stack.extend(sorted(neighbors[key] - visited, key=order_key, reverse=True))
 
-    branch_for: dict[str, str] = {node_id: node_id for node_id in first_level}
-    levels = {center_id: 0, **{node_id: 1 for node_id in first_level}}
-    queue = deque(first_level)
-    while queue:
-        current = queue.popleft()
-        for neighbor in sorted(graph[current], key=lambda node_id: _node_sort_key(nodes_by_id[node_id])):
-            if neighbor in levels:
+    leaves, orbits, envelopes = {}, {}, {}
+    for key in spine:
+        group = sorted(graph[key] - spine, key=order_key)
+        leaves[key] = group
+        inner = _node_radius(nodes[key])
+        outer = max((_node_radius(nodes[k]) for k in group), default=0.0)
+        full = key == central or len(spine) == 1
+        sweep = 2 * pi if full else pi
+        step = sweep / max(1, len(group) if full else len(group) - 1)
+        clearance = max((inner + _node_radius(nodes[k]) + spans.get(frozenset((key, k)), 0)
+                         + 46 for k in group), default=0.0)
+        orbit = max(clearance, (2 * outer + 64) / (2 * sin(step / 2)) if len(group) > 1 else 0)
+        orbits[key] = orbit, step
+        port_space = max((spans.get(frozenset((key, k)), 0) for k in neighbors[key]), default=0) / 2
+        envelopes[key] = max(inner + port_space, orbit + outer) + 52
+
+    # Each branch gets a wedge sized for its actual cards, not an equal slice.
+    centers = {}
+    if central:
+        centers[central] = (0, 0, -pi / 2)
+    if len(order) == 1:
+        centers[order[0]] = (0, 0, -pi / 2)
+    elif order:
+        largest = max(envelopes[k] for k in order)
+        low = largest + (envelopes[central] if central else 0.0)
+        high = max(low, sum(envelopes[k] for k in order))
+        for _ in range(32):
+            mid = (low + high) / 2
+            if sum(asin(envelopes[k] / mid) for k in order) > pi:
+                low = mid
+            else:
+                high = mid
+        half = [asin(envelopes[k] / high) for k in order]
+        gap = (2 * pi - 2 * sum(half)) / len(order)
+        angle = -pi / 2 - half[0]
+        for key, width in zip(order, half):
+            angle += width
+            centers[key] = (high * cos(angle), high * sin(angle), angle)
+            angle += width + gap
+
+    # Unequal branches can be disjoint but visually ambiguous: keep each fan
+    # on its own side of the bisector between its switch and nearby switches.
+    scale = 1.0
+    ordered_centers = sorted((x, key) for key, (x, _, _) in centers.items())
+    xs = [x for x, _ in ordered_centers]
+    for key, (x, y, angle) in centers.items():
+        reach = 2 * orbits[key][0]
+        if not reach:
+            continue
+        nearby = ordered_centers[bisect_left(xs, x - reach):bisect_right(xs, x + reach)]
+        for _, other in nearby:
+            if other == key:
                 continue
-            branch_for[neighbor] = branch_for[current]
-            levels[neighbor] = levels[current] + 1
-            queue.append(neighbor)
+            dx, dy = centers[other][0] - x, centers[other][1] - y
+            distance = hypot(dx, dy)
+            if distance >= reach:
+                continue
+            projection = distance
+            if key != central and dx * cos(angle) + dy * sin(angle) < 0:
+                projection = abs(dx * sin(angle) - dy * cos(angle))
+            scale = max(scale, 1.02 * reach * projection / distance**2)
 
-    max_span = max(
-        max(_node_width(nodes_by_id[node_id]), _node_height(nodes_by_id[node_id]))
-        for node_id in component
-    )
-    radius_step = max_span + VERTICAL_GAP
-    sector_width = 2 * pi / len(first_level)
-    by_branch_level: dict[tuple[str, int], list[str]] = defaultdict(list)
-    for node_id in component:
-        if levels.get(node_id, 0) >= 2:
-            by_branch_level[(branch_for[node_id], levels[node_id])].append(node_id)
-    for (branch, level), node_ids in sorted(by_branch_level.items(), key=lambda item: (item[0][1], item[0][0])):
-        node_ids.sort(key=lambda node_id: _node_sort_key(nodes_by_id[node_id]))
-        span = min(sector_width * 0.72, max(0.18, (len(node_ids) - 1) * 0.16))
-        for index, node_id in enumerate(node_ids):
-            offset = 0.0 if len(node_ids) == 1 else -span / 2 + span * index / (len(node_ids) - 1)
-            angle = branch_angles[branch] + offset
-            node_radius = radius + (level - 1) * radius_step
-            positions[node_id] = (cos(angle) * node_radius, sin(angle) * node_radius)
-    normalized, width, height = _normalize_positions(positions, nodes_by_id)
+    positions = {}
+    for key, (x, y, angle) in centers.items():
+        x, y = x * scale, y * scale
+        positions[key] = (x, y)
+        group = leaves[key]
+        orbit, step = orbits[key]
+        start = angle - (len(group) - 1) * step / 2
+        for i, leaf in enumerate(group):
+            a = start + step * i
+            positions[leaf] = (x + orbit * cos(a), y + orbit * sin(a))
+    normalized, width, height = _normalize_positions(positions, nodes)
     return _ComponentLayout(normalized, width, height, edge_count)
+
+
+def _readability(layout: _ComponentLayout, graph: dict[str, set[str]], nodes: dict[str, Node]) -> float:
+    pos = layout.positions
+    # Score the zoom required to see the map, then the wires the reader must trace.
+    wires = [(a, b) for a in pos for b in graph[a] if a < b]
+    cards = [(k, x, y, _node_width(nodes[k]) / 2, _node_height(nodes[k]) / 2)
+             for k, (x, y) in pos.items()]
+    obstructed = crossings = 0
+    length = 0.0
+    for i, (a, b) in enumerate(wires):
+        x, y = pos[a]
+        dx, dy = pos[b][0] - x, pos[b][1] - y
+        length += hypot(dx, dy)
+        left, right = sorted((x, x + dx))
+        top, bottom = sorted((y, y + dy))
+        for k, cx, cy, w, h in cards:
+            if k in (a, b):
+                continue
+            if (left - w < cx < right + w and top - h < cy < bottom + h
+                    and abs(dx * (cy - y) - dy * (cx - x)) < abs(dx) * h + abs(dy) * w):
+                obstructed += 1
+        for c, d in wires[:i]:
+            if c in (a, b) or d in (a, b):
+                continue
+            cx, cy = pos[c]
+            ex, ey = pos[d][0] - cx, pos[d][1] - cy
+            det = dx * ey - dy * ex
+            if det:
+                t = ((cx - x) * ey - (cy - y) * ex) / det
+                u = ((cx - x) * dy - (cy - y) * dx) / det
+                crossings += 0 < t < 1 and 0 < u < 1
+    return (max(layout.width / 1.5, layout.height) + length / len(wires)
+            + 260 * obstructed + 140 * crossings)
+
+
 
 
 def _layout_layered(
@@ -470,7 +528,7 @@ def _pack_components(layouts: list[_ComponentLayout]) -> dict[str, tuple[float, 
     total_area = sum((layout.width + COMPONENT_GAP) * (layout.height + COMPONENT_GAP) for layout in ordered)
     target_width = max(
         max(layout.width for layout in ordered),
-        min(5600.0, max(1800.0, sqrt(total_area) * 1.55)),
+        max(1800.0, sqrt(total_area) * 1.35),
     )
     positions: dict[str, tuple[float, float]] = {}
     x_cursor = CANVAS_MARGIN
@@ -538,7 +596,8 @@ def _layer_label_clearance(
 
 def _dimension(value: object, default: float) -> float:
     try:
-        return min(900.0, max(default, float(value)))
+        size = float(value)
+        return max(default, size) if isfinite(size) else default
     except (TypeError, ValueError):
         return default
 
@@ -549,13 +608,3 @@ def _node_sort_key(node: Node) -> tuple[str, str]:
 
 def _stable_position_key(node: Node) -> tuple[float, float, str]:
     return float(node.x), float(node.y), node.name.lower()
-
-
-def _hub_angle_key(node: Node, center: Node) -> tuple[float, str, str]:
-    dx = float(node.x) - float(center.x)
-    dy = float(node.y) - float(center.y)
-    if abs(dx) < 0.001 and abs(dy) < 0.001:
-        angle = float("inf")
-    else:
-        angle = (atan2(dy, dx) + pi / 2) % (2 * pi)
-    return angle, node.name.lower(), node.id

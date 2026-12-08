@@ -8,6 +8,48 @@ from lantopo.models import Link, Node, Topology
 
 
 class LayoutTests(unittest.TestCase):
+    def test_chain_of_access_switches_has_compact_distinct_branches(self):
+        nodes, links = [], []
+        for i, count in enumerate([5, 7, 9, 13, 16, 19, 22]):
+            switch = Node(id=f"switch-{i}", name=f"Switch {i}")
+            nodes.append(switch)
+            if i:
+                links.append(Link(source=f"switch-{i - 1}", target=switch.id))
+            for j in range(count):
+                pc = Node(id=f"pc-{i}-{j}", role="endpoint", metadata={"node_width": 210})
+                links.append(Link(source=switch.id, target=pc.id, source_port=f"Gi1/0/{j + 1}"))
+                nodes.append(pc)
+        topo = Topology(nodes=nodes, links=links)
+        auto_layout(topo)
+        self.assertEqual(_overlap_count(topo), 0)
+        width = max(n.x for n in nodes) - min(n.x for n in nodes)
+        height = max(n.y for n in nodes) - min(n.y for n in nodes)
+        self.assertLess(max(width, height) / min(width, height), 2)
+        by_id = {n.id: n for n in nodes}
+        switches = [n for n in nodes if n.role == "access"]
+        for link in links:
+            pc = by_id[link.target]
+            if pc.role == "endpoint":
+                nearest = min(switches, key=lambda sw: hypot(sw.x - pc.x, sw.y - pc.y))
+                self.assertEqual(nearest.id, link.source)
+        before = [(n.x, n.y) for n in nodes]
+        auto_layout(topo)
+        self.assertEqual(before, [(n.x, n.y) for n in nodes])
+
+    def test_large_branch_groups_with_redundant_links_and_wide_nodes(self):
+        nodes = [Node(id=f"s{i}", metadata={"node_width": 1100}) for i in range(9)]
+        links = [Link(source="s0", target=n.id) for n in nodes[1:]]
+        links.append(Link(source="s2", target="s3"))
+        for i in range(1, 9):
+            for j in range(22):
+                nodes.append(Node(id=f"pc{i}-{j}", role="endpoint"))
+                links.append(Link(source=f"s{i}", target=nodes[-1].id))
+        nodes.append(Node(id="isolated"))
+        topo = Topology(nodes=nodes, links=links)
+        auto_layout(topo)
+        self.assertEqual(_overlap_count(topo), 0)
+        self.assertEqual(len(topo.links), 185)
+
     def test_large_hub_is_stable_and_has_no_overlap(self) -> None:
         nodes = [
             Node(

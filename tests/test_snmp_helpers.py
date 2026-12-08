@@ -9,6 +9,7 @@ from lantopo.snmp_discovery import (
     _format_cdp_address,
     build_lldp_links,
     build_mac_endpoint_nodes,
+    build_mac_network_links,
     classify_neighbor,
     decode_snmp_identifier,
     normalize_topology_snmp_text,
@@ -434,6 +435,79 @@ class SnmpHelperTests(unittest.TestCase):
         self.assertEqual(len(links), 1)
         self.assertEqual(links[0].source_port, "GigabitEthernet10")
         self.assertEqual(links[0].target_port, "")
+
+    def test_mac_fallback_infers_single_known_switch_on_port(self) -> None:
+        source = Node(
+            id="source",
+            metadata={
+                "device_class": "network",
+                "mac_address": "02:00:00:00:00:01",
+                "mac_table": [
+                    {"mac": "02:00:00:00:00:02", "port": "GigabitEthernet25"},
+                    {"mac": "02:00:00:00:10:01", "port": "GigabitEthernet25"},
+                ],
+            },
+        )
+        target = Node(
+            id="target",
+            metadata={
+                "device_class": "network",
+                "mac_address": "02:00:00:00:00:02",
+            },
+        )
+        topology = Topology(nodes=[source, target])
+
+        links = build_mac_network_links(topology)
+
+        self.assertEqual(len(links), 1)
+        self.assertEqual(links[0].source_port, "GigabitEthernet25")
+        self.assertEqual(links[0].target, target.id)
+        self.assertTrue(links[0].metadata["network_inferred"])
+
+    def test_mac_fallback_rejects_multiple_known_switches_on_port(self) -> None:
+        source = Node(
+            id="source",
+            metadata={
+                "device_class": "network",
+                "mac_address": "02:00:00:00:00:01",
+                "mac_table": [
+                    {"mac": "02:00:00:00:00:02", "port": "GigabitEthernet28"},
+                    {"mac": "02:00:00:00:00:03", "port": "GigabitEthernet28"},
+                ],
+            },
+        )
+        first = Node(
+            id="first",
+            metadata={"device_class": "network", "mac_address": "02:00:00:00:00:02"},
+        )
+        second = Node(
+            id="second",
+            metadata={"device_class": "network", "mac_address": "02:00:00:00:00:03"},
+        )
+
+        self.assertEqual(build_mac_network_links(Topology(nodes=[source, first, second])), [])
+
+    def test_lldp_link_prevents_parallel_mac_network_fallback(self) -> None:
+        source = Node(
+            id="source",
+            metadata={
+                "device_class": "network",
+                "mac_address": "02:00:00:00:00:01",
+                "mac_table": [
+                    {"mac": "02:00:00:00:00:02", "port": "GigabitEthernet25"},
+                ],
+            },
+        )
+        target = Node(
+            id="target",
+            metadata={"device_class": "network", "mac_address": "02:00:00:00:00:02"},
+        )
+        topology = Topology(
+            nodes=[source, target],
+            links=[Link(source=source.id, target=target.id, protocol="lldp")],
+        )
+
+        self.assertEqual(build_mac_network_links(topology), [])
 
 
 if __name__ == "__main__":

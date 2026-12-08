@@ -3,23 +3,25 @@
 Les changements notables de NetTopo sont documentés dans ce fichier.
 Notable changes to NetTopo are documented in this file.
 
-## Prochaine version / Next version
+## [0.3.0] - 2026-12-08
 
 ### Français
 
-- détecter explicitement les switchs qui n'exposent pas `LLDP-MIB` au lieu
-  d'afficher simplement une liste de voisins vide ;
-- utiliser `BRIDGE-MIB` et `Q-BRIDGE-MIB` comme méthode de secours prudente pour
-  déduire les liaisons depuis les tables MAC, en privilégiant les informations
-  LLDP disponibles sur l'autre extrémité et sans créer de doublons.
+- **Lire la carte :** filtrez par VLAN, affichez les trunks et choisissez les couleurs des liaisons par vitesse ou par VLAN lorsque le switch fournit ces données.
+- **Organiser et modifier :** la réorganisation adapte la disposition aux branches du réseau. La sélection est partagée entre la liste et la carte ; changez le type de plusieurs équipements en une fois. La suppression indique combien de liaisons seront retirées.
+- **Découvrir et actualiser :** modifiez la connexion SNMP d’un switch depuis son menu contextuel. NetTopo retente la synchronisation SNMPv3 après une erreur de fenêtre temporelle, sans désactiver la protection anti-rejeu.
+- **Éviter les fausses absences :** si LLDP est inaccessible, NetTopo peut s’appuyer sur les tables MAC BRIDGE/Q-BRIDGE pour les liaisons non ambiguës. Une table vide ou incomplète ne confirme pas une absence ; une MAC doit manquer lors de deux lectures exploitables.
+- **Inventorier et partager :** les caches peuvent fournir plusieurs IP pour une même MAC. Un export JSON portable non chiffré est disponible pour transférer un projet. **Cet export contient les identifiants en clair : utilisez un canal privé, jamais une issue GitHub.**
+- Des guides de contribution et des formulaires de bug et d’amélioration sont disponibles en français et en anglais.
 
 ### English
 
-- explicitly detect switches that do not expose `LLDP-MIB` instead of simply
-  displaying an empty neighbor list;
-- use `BRIDGE-MIB` and `Q-BRIDGE-MIB` as a conservative fallback to infer links
-  from MAC tables, preferring LLDP information available from the opposite end
-  and avoiding duplicate links.
+- **Read the map:** filter by VLAN, highlight trunks and color links by speed or VLAN when the switch exposes the relevant data.
+- **Organize and edit:** layout adapts to network branches. The list and canvas share a selection; change the type of several devices at once. Deletion shows how many links will be removed.
+- **Discover and refresh:** edit an individual switch’s SNMP connection from its context menu. NetTopo retries SNMPv3 synchronization after a time-window error without disabling replay protection.
+- **Avoid false absences:** when LLDP is unavailable, NetTopo can use BRIDGE/Q-BRIDGE forwarding tables to infer unambiguous links. An empty or incomplete table cannot confirm absence; a MAC must be missing from two usable reads.
+- **Inventory and handoff:** cached records can supply multiple IPs for one MAC. An optional portable, unencrypted JSON export is available for project handoff. **This export contains plaintext credentials: use a private channel, never a GitHub issue.**
+- Contribution guides and bug and feature request forms are available in both English and French.
 
 ## [0.2.6] - 2026-08-25
 

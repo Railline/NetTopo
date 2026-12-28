@@ -775,7 +775,7 @@ def build_lldp_links(
 def prune_conflicting_discovery_links(topology: Topology) -> int:
     grouped: dict[tuple[str, str], list[Link]] = {}
     for link in topology.links:
-        if link.protocol not in {"lldp", "cdp"}:
+        if link.protocol not in {"lldp", "cdp"} or link.metadata.get("snmp_missing"):
             continue
         if link.source and link.source_port:
             grouped.setdefault((link.source, _port_key(link.source_port)), []).append(link)
@@ -817,7 +817,8 @@ def prune_stale_discovery_links(
             continue
         source_state = (
             _discovery_link_side_state(source, link.source_port, target)
-            if validated_node_ids is None or source.id in validated_node_ids
+            if (validated_node_ids is None or source.id in validated_node_ids)
+            and not (link.protocol == "lldp" and source.metadata.get("lldp_mib_status") == "unavailable")
             else "unknown"
         )
         target_state = (
@@ -826,6 +827,9 @@ def prune_stale_discovery_links(
             else "unknown"
         )
         if "supported" in {source_state, target_state}:
+            clear_missing_link(link)
+            retained.append(link)
+        elif link.metadata.get("snmp_missing") or (validated_node_ids is not None and source_state == "unknown"):
             retained.append(link)
         elif source_state in {"absent", "conflicting"}:
             continue
@@ -837,12 +841,19 @@ def prune_stale_discovery_links(
     return before - len(topology.links)
 
 
+def clear_missing_link(link: Link) -> None:
+    for key in ("snmp_missing", "snmp_missing_ignored", "snmp_stale_reason", "mac_missing_scans"):
+        link.metadata.pop(key, None)
+
+
 def _discovery_link_side_state(node: Node, local_port: str, remote: Node) -> str:
     if not local_port:
         return "unknown"
     neighbors: list[dict[str, object]] = []
     has_current_table = False
     for key in ("lldp_neighbors", "cdp_neighbors"):
+        if key == "lldp_neighbors" and node.metadata.get("lldp_mib_status") == "unavailable":
+            continue
         if key not in node.metadata:
             continue
         value = node.metadata.get(key)
@@ -872,7 +883,7 @@ def _discovery_link_side_state(node: Node, local_port: str, remote: Node) -> str
 def _used_lldp_ports(links: list[Link]) -> set[tuple[str, str]]:
     ports: set[tuple[str, str]] = set()
     for link in links:
-        if link.protocol not in {"lldp", "cdp"}:
+        if link.protocol not in {"lldp", "cdp"} or link.metadata.get("snmp_missing"):
             continue
         if link.source and link.source_port:
             ports.add((link.source, _port_key(link.source_port)))
@@ -1031,7 +1042,8 @@ def prune_mac_table_links(
     discovery_pairs = {
         frozenset((link.source, link.target))
         for link in topology.links
-        if link.protocol in {"lldp", "cdp"} and link.source and link.target
+        if link.protocol in {"lldp", "cdp"} and not link.metadata.get("snmp_missing")
+        and link.source and link.target
     }
     network_candidates = (
         _network_mac_candidates_by_port(topology)
@@ -1049,6 +1061,9 @@ def prune_mac_table_links(
         source_port = _port_key(link.source_port)
         pair = frozenset((link.source, link.target))
         if pair in discovery_pairs:
+            continue
+        if link.metadata.get("snmp_missing") or link.metadata.get("mac_missing_scans"):
+            retained.append(link)
             continue
         if not network_inferred and source_port in network_link_ports.get(link.source, set()):
             continue
@@ -1097,13 +1112,8 @@ def prune_mac_table_links(
         link.target_port = ""
         retained.append(link)
     topology.links = retained
-    linked_node_ids = {link.source for link in topology.links} | {link.target for link in topology.links}
-    topology.nodes = [
-        node for node in topology.nodes
-        if node.id in linked_node_ids
-        or node_device_class_value(node) == "network"
-        or node.metadata.get("source") != "mac-table"
-    ]
+    # A link can disappear before its replacement is built. Keep the inventory
+    # (including manual edits) until the user explicitly removes a device.
     return before - len(topology.links)
 
 
@@ -1185,6 +1195,8 @@ def _network_mac_candidates_by_port(
 def _network_link_ports(topology: Topology) -> dict[str, set[str]]:
     ports: dict[str, set[str]] = {}
     for link in topology.links:
+        if link.metadata.get("snmp_missing"):
+            continue
         source = topology.node_by_id(link.source)
         target = topology.node_by_id(link.target)
         is_network_link = bool(

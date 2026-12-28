@@ -53,6 +53,7 @@ from lantopo.snmp_discovery import (
     build_lldp_links,
     build_mac_endpoint_nodes,
     build_mac_network_links,
+    clear_missing_link,
     normalize_topology_snmp_text,
     prune_conflicting_discovery_links,
     prune_mac_table_links,
@@ -849,8 +850,8 @@ class MainWindow(QMainWindow):
             if node.metadata.get("lldp_mib_status") == "unavailable"
         )
         node_count_before_links = len(self.topology.nodes)
-        changed_links = self.detect_changed_auto_links(refreshed_ids, mac_only=do_layout)
-        removed_stale_links = self.prune_stale_auto_links(refreshed_ids) if not do_layout else 0
+        changed_links, moved_ids = self.detect_changed_auto_links(refreshed_ids)
+        self.topology.links = [link for link in self.topology.links if link.id not in moved_ids]
         removed_conflicting_links = prune_stale_discovery_links(
             self.topology,
             validated_node_ids=refreshed_ids,
@@ -868,7 +869,7 @@ class MainWindow(QMainWindow):
             validate_current_table=True,
             validated_node_ids=refreshed_ids,
         )
-        cleaned_links = removed_mac_links + removed_conflicting_links + removed_stale_links
+        cleaned_links = removed_mac_links + removed_conflicting_links + len(moved_ids)
         network_mac_links = build_mac_network_links(
             self.topology,
             source_node_ids=refreshed_ids,
@@ -879,6 +880,10 @@ class MainWindow(QMainWindow):
         added_link_reports = self.describe_added_links(added_links) if not do_layout else []
         unresolved_added = max(0, len(self.topology.nodes) - node_count_before_links)
         self.topology.links.extend(mac_links)
+        # A reverse LLDP observation or a stronger source may have confirmed the link.
+        missing_ids = {link.id for link in self.topology.links if link.metadata.get("snmp_missing")}
+        changed_links = [row for row in changed_links
+                         if "missing_id" not in row or row["missing_id"] in missing_ids]
         if do_layout:
             auto_layout(self.topology)
         self.scene.refresh()
@@ -914,6 +919,7 @@ class MainWindow(QMainWindow):
         if errors:
             message += tr(" {count} erreur(s).", count=len(errors))
             QMessageBox.information(self, tr("Découverte terminée"), message + "\n\n" + "\n".join(errors[:12]))
+        self.set_status(message)
         if changed_links or added_link_reports:
             self.show_change_report(changed_links, added_link_reports)
         elif not errors and neighbor_count == 0 and nodes:
@@ -933,11 +939,20 @@ class MainWindow(QMainWindow):
                 tr("Découverte terminée"),
                 message + "\n\n" + detail,
             )
-        self.set_status(message)
 
     def show_change_report(self, changed_links: list[dict[str, str]], added_links: list[dict[str, str]]) -> None:
         rows = added_links + changed_links
-        ChangeReportDialog(tr("Rapport d'actualisation SNMP"), rows, self).exec()
+        dialog = ChangeReportDialog(tr("Rapport d'actualisation SNMP"), rows, self)
+        dialog.absences_ignored.connect(self.ignore_absences)
+        dialog.exec()
+
+    def ignore_absences(self, link_ids: set[str]) -> None:
+        count = 0
+        for link in self.topology.links:
+            if link.id in link_ids and link.metadata.get("snmp_missing"):
+                link.metadata["snmp_missing_ignored"] = True
+                count += 1
+        self.set_status(tr("{count} absence(s) ignorée(s) jusqu'au retour des équipements", count=count))
 
     def describe_added_links(self, links: list[Link]) -> list[dict[str, str]]:
         reports: list[dict[str, str]] = []
@@ -957,8 +972,9 @@ class MainWindow(QMainWindow):
             )
         return reports
 
-    def detect_changed_auto_links(self, refreshed_node_ids: set[str], *, mac_only: bool = False) -> list[dict[str, str]]:
+    def detect_changed_auto_links(self, refreshed_node_ids: set[str]) -> tuple[list[dict[str, str]], set[str]]:
         changed: list[dict[str, str]] = []
+        moved_ids: set[str] = set()
         for link in self.topology.links:
             if link.source not in refreshed_node_ids:
                 continue
@@ -966,22 +982,31 @@ class MainWindow(QMainWindow):
             target = self.topology.node_by_id(link.target)
             if not source or not target:
                 continue
-            if not mac_only and link.protocol in {"lldp", "cdp"}:
+            if link.protocol in {"lldp", "cdp"}:
+                if ((link.protocol == "lldp" and source.metadata.get("lldp_mib_status") == "unavailable")
+                        or not isinstance(source.metadata.get(f"{link.protocol}_neighbors"), list)):
+                    continue
                 reason = self.lldp_link_change_reason(source, target, link)
             elif link.protocol == "mac-table":
+                if not usable_mac_snapshot(source):
+                    continue
                 reason = self.mac_link_change_reason(source, target, link)
                 if reason and reason[0] == "ABSENT":
                     misses = min(2, link.metadata.get("mac_missing_scans", 0) + 1)
                     link.metadata["mac_missing_scans"] = misses
                     if misses < 2:
-                        reason = None
-                elif usable_mac_snapshot(source):
-                    link.metadata.pop("mac_missing_scans", None)
+                        continue
             else:
                 continue
             if reason:
                 event_type, message, new_port = reason
-                link.metadata["snmp_stale_reason"] = message
+                if event_type == "DEPLACEMENT":
+                    clear_missing_link(link)
+                    moved_ids.add(link.id)
+                else:
+                    link.metadata["snmp_missing"] = True
+                if link.metadata.get("snmp_missing_ignored"):
+                    continue
                 changed.append(
                     self.change_report_row(
                         event_type,
@@ -994,18 +1019,8 @@ class MainWindow(QMainWindow):
                     )
                 )
             else:
-                link.metadata.pop("snmp_stale_reason", None)
-        return changed
-
-    def prune_stale_auto_links(self, refreshed_node_ids: set[str]) -> int:
-        before = len(self.topology.links)
-        self.topology.links = [
-            link for link in self.topology.links
-            if link.protocol not in {"lldp", "cdp", "mac-table"}
-            or link.source not in refreshed_node_ids
-            or not link.metadata.get("snmp_stale_reason")
-        ]
-        return before - len(self.topology.links)
+                clear_missing_link(link)
+        return changed, moved_ids
 
     def lldp_link_change_reason(self, source: Node, target: Node, link: Link) -> tuple[str, str, str] | None:
         neighbors = []
@@ -1042,8 +1057,6 @@ class MainWindow(QMainWindow):
                 str(item.get("remote_ip", "")),
                 str(item.get("remote_chassis_id", "")),
             }
-            if link.target_port:
-                remote_values.add(link.target_port)
             if any(_match_alias(value, target_aliases) for value in remote_values):
                 speed = str(item.get("speed", ""))
                 if speed:
@@ -1100,6 +1113,7 @@ class MainWindow(QMainWindow):
         source_info = self.node_report_parts(source)
         target_info = self.node_report_parts(target)
         return {
+            **({"missing_id": link.id} if link.metadata.get("snmp_missing") else {}),
             "type": tr({"DEPLACEMENT": "DÉPLACEMENT"}.get(event_type, event_type)),
             "source_name": source_info["name"],
             "source_ip": source_info["ip"],
@@ -1124,7 +1138,7 @@ class MainWindow(QMainWindow):
             node.ip,
             node_mac_address(node),
             str(node.metadata.get("mac_address", "")),
-            str(node.metadata.get("remote_port", "")),
+            normalize_mac(str(node.metadata.get("remote_port", ""))),
             str(node.metadata.get("lldp_placeholder_key", "")),
         }
         values.update(node_ip_addresses(node))
@@ -1528,7 +1542,7 @@ class MainWindow(QMainWindow):
             rect = self.scene.visible_items_bounding_rect()
         if rect.isEmpty():
             return
-        self.view.fitInView(rect.adjusted(-160, -160, 160, 160), Qt.KeepAspectRatio)
+        self.view.fit_topology(rect)
 
     def apply_filters(self) -> None:
         self.scene.set_filters(

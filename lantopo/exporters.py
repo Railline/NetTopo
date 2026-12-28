@@ -5,7 +5,7 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from PySide6.QtCore import QRectF, QSize
-from PySide6.QtGui import QImage, QPainter
+from PySide6.QtGui import QColor, QImage, QPainter
 from PySide6.QtSvg import QSvgGenerator
 from PySide6.QtWidgets import QGraphicsScene
 
@@ -13,6 +13,7 @@ from lantopo.branding import APP_NAME
 from lantopo.i18n import tr
 from lantopo.models import Link, Node, Topology, node_ip_text
 from lantopo.oui import normalize_mac, vendor_for_mac
+from lantopo.ui.theme import CANVAS_BACKGROUND
 
 
 def export_scene_png(scene: QGraphicsScene, path: str | Path) -> None:
@@ -23,7 +24,7 @@ def export_scene_png(scene: QGraphicsScene, path: str | Path) -> None:
         max(1, round(rect.height() * scale)),
     )
     image = QImage(image_size, QImage.Format_ARGB32)
-    image.fill(0xFF0B0F14)
+    image.fill(QColor(CANVAS_BACKGROUND))
     painter = QPainter(image)
     scene.render(painter, target=QRectF(image.rect()), source=rect)
     painter.end()
@@ -32,14 +33,16 @@ def export_scene_png(scene: QGraphicsScene, path: str | Path) -> None:
 
 def export_scene_svg(scene: QGraphicsScene, path: str | Path) -> None:
     rect = _export_rect(scene)
+    target = QRectF(0, 0, rect.width(), rect.height())
     generator = QSvgGenerator()
     generator.setFileName(str(path))
     generator.setSize(rect.size().toSize())
-    generator.setViewBox(rect)
+    generator.setViewBox(target)
     generator.setTitle(f"{APP_NAME} topology")
     generator.setDescription("Exported network topology")
     painter = QPainter(generator)
-    scene.render(painter, source=rect)
+    painter.fillRect(target, QColor(CANVAS_BACKGROUND))
+    scene.render(painter, target=target, source=rect)
     painter.end()
 
 

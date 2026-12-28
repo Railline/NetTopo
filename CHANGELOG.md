@@ -3,6 +3,22 @@
 Les changements notables de NetTopo sont documentés dans ce fichier.
 Notable changes to NetTopo are documented in this file.
 
+## [0.3.1] - 2026-12-28
+
+### Français
+
+- **Dépannage SNMP :** quand un équipement disparaît du relevé, NetTopo conserve sa fiche et son dernier raccordement connu, même après réouverture du projet. Les pointillés orange indiquent où le chercher.
+- **Alertes d’absence :** sélectionnez une ou plusieurs lignes du rapport et cliquez sur **Ignorer la sélection**. L’alerte reste silencieuse jusqu’au retour de l’équipement, puis se déclenche de nouveau en cas de nouvelle absence. Fermer le rapport sans cliquer laisse les alertes actives.
+- **Grandes topologies :** la molette fonctionne après la réorganisation, même si la vue d’ensemble descend sous 8 % de zoom.
+- **Export SVG :** les nouveaux exports reprennent le fond sombre de la carte. Le texte blanc reste lisible et le cadrage respecte les nœuds éloignés de l’origine. Réexportez les cartes existantes pour en bénéficier.
+
+### English
+
+- **SNMP troubleshooting:** when a device disappears from a scan, NetTopo keeps its details and last known connection, even after you reopen the project. A dashed orange line shows where to look.
+- **Missing device alerts:** select one or more report rows and click **Ignore selected**. The alert stays muted until the device returns. If it disappears again, NetTopo alerts you again. Closing the report without clicking keeps alerts active.
+- **Large topologies:** the mouse wheel works after automatic layout even when fitting the whole map requires a zoom level below 8%.
+- **SVG export:** new exports use the map’s dark background so white text stays readable. Nodes far from the origin now appear in the correct position. Export existing maps again to apply the fix.
+
 ## [0.3.0] - 2026-12-08
 
 ### Français

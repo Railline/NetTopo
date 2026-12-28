@@ -3,7 +3,7 @@ from __future__ import annotations
 from ipaddress import ip_address, ip_network
 from urllib.parse import urlparse
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QComboBox,
     QCheckBox,
@@ -690,6 +690,7 @@ class SettingsDialog(QDialog):
 
 
 class ChangeReportDialog(QDialog):
+    absences_ignored = Signal(object)
     HEADERS = [
         ("type", "Type"),
         ("source_name", "Source"),
@@ -729,6 +730,8 @@ class ChangeReportDialog(QDialog):
             for column, (key, _label) in enumerate(self.HEADERS):
                 item = QTableWidgetItem(str(row_data.get(key, "")))
                 item.setFlags(item.flags() & ~Qt.ItemIsEditable)
+                if key == "type" and row_data.get("missing_id"):
+                    item.setData(Qt.UserRole, row_data["missing_id"])
                 self.table.setItem(row_index, column, item)
         self.table.resizeColumnsToContents()
         self.table.horizontalHeader().setSectionResizeMode(len(self.HEADERS) - 1, QHeaderView.Stretch)
@@ -740,14 +743,42 @@ class ChangeReportDialog(QDialog):
         close_button.clicked.connect(self.accept)
 
         buttons = QHBoxLayout()
+        if any(row.get("missing_id") for row in rows):
+            self.ignore_button = QPushButton(tr("Ignorer la sélection"))
+            self.ignore_button.setToolTip(tr("Ne plus signaler ces absences jusqu'au retour des équipements."))
+            self.ignore_button.setAutoDefault(False)
+            self.ignore_button.setEnabled(False)
+            self.ignore_button.clicked.connect(self.ignore_absences)
+            buttons.addWidget(self.ignore_button)
+            self.table.itemSelectionChanged.connect(self.update_ignore_button)
         buttons.addStretch(1)
         buttons.addWidget(save_button)
         buttons.addWidget(close_button)
+        close_button.setDefault(True)
 
         layout = QVBoxLayout(self)
         layout.addWidget(summary)
         layout.addWidget(self.table, 1)
         layout.addLayout(buttons)
+
+    def selected_absences(self) -> list[QTableWidgetItem]:
+        # IDs stay attached to their items when users sort the report.
+        return [self.table.item(index.row(), 0) for index in self.table.selectionModel().selectedRows()
+                if index.data(Qt.UserRole)]
+
+    def update_ignore_button(self) -> None:
+        self.ignore_button.setEnabled(bool(self.selected_absences()))
+
+    def ignore_absences(self) -> None:
+        items = self.selected_absences()
+        if not items:
+            return
+        self.absences_ignored.emit({item.data(Qt.UserRole) for item in items})
+        self.table.clearSelection()
+        for item in items:
+            item.setData(Qt.UserRole, None)
+            item.setText(tr("IGNORÉ"))
+        self.table.resizeColumnToContents(0)
 
     def rows_to_text(self, rows: list[dict[str, str]]) -> str:
         labels = [tr(label) for _key, label in self.HEADERS]

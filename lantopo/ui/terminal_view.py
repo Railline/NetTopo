@@ -64,7 +64,7 @@ class TerminalCanvasDialog(QDialog):
         self.refresh_table()
         if blink_node_id:
             self.scene.blink_node(blink_node_id)
-        self.view.fitInView(self.scene.itemsBoundingRect().adjusted(-160, -160, 160, 160), Qt.KeepAspectRatio)
+        self.view.fit_topology(self.scene.itemsBoundingRect())
         self.search_timer = QTimer(self)
         self.search_timer.setSingleShot(True)
         self.search_timer.setInterval(180)
@@ -78,7 +78,7 @@ class TerminalCanvasDialog(QDialog):
         self.refresh_table()
         if self.blink_node_id:
             self.scene.blink_node(self.blink_node_id)
-        self.view.fitInView(self.scene.itemsBoundingRect().adjusted(-160, -160, 160, 160), Qt.KeepAspectRatio)
+        self.view.fit_topology(self.scene.itemsBoundingRect())
 
     def _build_terminal_topology(self, query: str) -> Topology:
         switch_copy = deepcopy(self.switch)
@@ -102,6 +102,8 @@ class TerminalCanvasDialog(QDialog):
             if not terminal or node_device_class(terminal) != "terminal":
                 continue
             terminal_copy = deepcopy(terminal)
+            if link.metadata.get("snmp_missing"):
+                terminal_copy.metadata["snmp_missing"] = True
             self._enrich_terminal(terminal_copy, link, source_port)
             vids = self.observations.get((node_mac_address(terminal_copy).upper(), port_key(source_port)), set())
             if self.scene.layers.vlan and self.scene.layers.vlan not in vids and terminal.id != self.blink_node_id:
@@ -141,12 +143,15 @@ class TerminalCanvasDialog(QDialog):
         self.table.setColumnCount(6)
         self.table.setHorizontalHeaderLabels([tr("Nom"), "IP", "MAC", "OUI", tr("Port du switch"), "VLAN"])
         for row, node in enumerate(terminals):
+            port = str(node.metadata.get("switch_port", "")) or "-"
+            if node.metadata.get("snmp_missing"):
+                port += " (" + tr("Dernier raccordement connu") + ")"
             values = [
                 node.name,
                 node_ip_text(node) or "-",
                 node_mac_address(node) or "-",
                 self._vendor(node) or "-",
-                str(node.metadata.get("switch_port", "")) or "-",
+                port,
                 node.metadata.get("observed_vlans") or tr("VLAN inconnu"),
             ]
             for column, value in enumerate(values):
@@ -160,7 +165,9 @@ class TerminalCanvasDialog(QDialog):
         if not mac:
             remote_value = link.target_port if link.source == self.switch.id else link.source_port
             mac = node_mac_address(Node(name=remote_value, metadata={"mac_address": remote_value}))
-        mac_row = self._mac_table_row(mac, switch_port)
+        # A new device on the old port must not supply the missing device's IP or OUI.
+        missing = link.metadata.get("snmp_missing") or link.metadata.get("mac_missing_scans")
+        mac_row = {} if missing else self._mac_table_row(mac, switch_port)
         if mac:
             node.metadata["mac_address"] = mac
         if not node.ip:

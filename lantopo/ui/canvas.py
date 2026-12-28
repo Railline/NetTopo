@@ -25,6 +25,7 @@ from lantopo.vlans import Layers, observation_index, port_vlans
 from lantopo.oui import normalize_mac, vendor_for_mac
 from lantopo.ports import port_key
 from lantopo.snmp_discovery import decode_snmp_identifier, decode_snmp_text
+from lantopo.ui.theme import CANVAS_BACKGROUND
 
 
 class NodeItem(QGraphicsItem):
@@ -250,7 +251,10 @@ class LinkItem(QGraphicsPathItem):
         path = QPainterPath(src)
         path.lineTo(dst)
         self.setPath(path)
-        if self.link.metadata.get("offline"):
+        missing = self.link.metadata.get("snmp_missing")
+        if missing:
+            self.setPen(QPen(QColor("#f5ad48"), 3, Qt.DashLine))
+        elif self.link.metadata.get("offline"):
             self.setPen(QPen(QColor("#e05260"), 3, Qt.DashLine))
         else:
             color = speed_color(self.link.speed) if self.layers.mode == "speed" else "#84939e"
@@ -269,7 +273,9 @@ class LinkItem(QGraphicsPathItem):
         if self.layers.mode == "vlan":
             badges.append("VLAN " + ", ".join(sorted(self.vids, key=int)) if 0 < len(self.vids) <= 3
                           else f"{len(self.vids)} VLAN" if self.vids else tr("VLAN inconnu"))
-        if traffic and self.layers.traffic:
+        if missing:
+            badges.append(tr("Dernier raccordement connu"))
+        elif traffic and self.layers.traffic:
             badges.append(traffic)
         self.speed_label.setPlainText(" · ".join(badges))
         normal_offset = max(
@@ -629,8 +635,12 @@ def _node_edge_distance(node: NodeItem, ux: float, uy: float) -> float:
 
 
 class TopologyView(QGraphicsView):
+    DEFAULT_MIN_ZOOM = 0.08
+    MAX_ZOOM = 8.0
+
     def __init__(self, scene: TopologyScene) -> None:
         super().__init__(scene)
+        self._min_zoom = self.DEFAULT_MIN_ZOOM
         self.on_node_double_clicked: Callable[[Node], None] | None = None
         self.on_node_raw_details: Callable[[Node], None] | None = None
         self.on_node_edit: Callable[[Node], None] | None = None
@@ -645,15 +655,23 @@ class TopologyView(QGraphicsView):
         self.setDragMode(QGraphicsView.RubberBandDrag)
         self.setViewportUpdateMode(QGraphicsView.BoundingRectViewportUpdate)
         self.setOptimizationFlag(QGraphicsView.DontSavePainterState, True)
-        self.setBackgroundBrush(QColor("#0b0f14"))
+        self.setBackgroundBrush(QColor(CANVAS_BACKGROUND))
+
+    def fit_topology(self, bounds: QRectF) -> None:
+        self.fitInView(bounds.adjusted(-160, -160, 160, 160), Qt.KeepAspectRatio)
+        self._min_zoom = min(self.DEFAULT_MIN_ZOOM, self.transform().m11())
 
     def wheelEvent(self, event) -> None:
-        factor = 1.15 if event.angleDelta().y() > 0 else 0.87
-        target_scale = self.transform().m11() * factor
-        if target_scale < 0.08 or target_scale > 8.0:
-            event.accept()
+        delta = event.angleDelta().y()
+        if not delta:
+            event.ignore()
             return
-        self.scale(factor, factor)
+        current = self.transform().m11()
+        factor = 1.15 if delta > 0 else 1 / 1.15
+        target = max(self._min_zoom, min(self.MAX_ZOOM, current * factor))
+        if target != current:
+            self.scale(target / current, target / current)
+        event.accept()
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.RightButton and self.group_ids_at(event.position().toPoint()):
@@ -806,6 +824,8 @@ class TopologyView(QGraphicsView):
     def drawBackground(self, painter: QPainter, rect: QRectF) -> None:
         super().drawBackground(painter, rect)
         grid = 32
+        if grid * self.transform().m11() < 4:
+            return
         left = int(rect.left()) - (int(rect.left()) % grid)
         top = int(rect.top()) - (int(rect.top()) % grid)
         painter.setPen(QPen(QColor("#141b22"), 1))

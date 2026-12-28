@@ -1,3 +1,5 @@
+CANVAS_BACKGROUND = "#0b0f14"
+
 APP_STYLESHEET = """
 QMainWindow, QDialog {
     background: #101418;
